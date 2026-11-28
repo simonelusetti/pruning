@@ -13,20 +13,22 @@ from __future__ import annotations
 
 import contextlib
 import copy
+from dataclasses import dataclass
 import math
 import tempfile
+import time
 from pathlib import Path
 import torch
-from torch import nn
-from torch.nn import functional as F
 from torch.utils.data import DataLoader, TensorDataset
-from pruning.nnprune.kronecker import KFAC, RowsFisher, example_kl, kronecker_factors
-from pruning.nnprune.fisher_metric import Fisher
-from pruning.nnprune.network import Network, linear_chains, parameter_name
-from pruning.nnprune.canonicalize.mlp import canonicalize_mlp_tensors
-from pruning.nnprune.canonicalize.gated import GatedGroup, canonicalize_gated
+from pruning.evaluation import prediction_loss, tensor_batches
+from pruning.nnprune.kronecker import KFAC, example_kl, kronecker_factors
+from pruning.nnprune.network import parameter_name
+from pruning.nnprune.canonicalize.attention import AttentionGroup, head_rows, score_dims
+from pruning.nnprune.canonicalize.gated import GatedGroup
+from pruning.models.base import full
 from pruning.nnprune.streaming import Store
 from pruning.paths import SCRATCH
+from pruning.models.opt import decoder_layers
 
 
 def validate(branch, *, curvatures, scopes=("local", "global"), units=("weight", "neuron", "both")):
@@ -34,14 +36,69 @@ def validate(branch, *, curvatures, scopes=("local", "global"), units=("weight",
         raise ValueError(f"{branch.name} supports scope {scopes}, unit {units}, curvature {curvatures}")
     if branch.replay and (branch.scope != "local" or branch.curvature != "kfac"):
         raise ValueError("replay prunes block by block, so it needs scope=local and K-FAC curvature")
-    if branch.compensation not in {"full", "none"} or (branch.compensation == "none" and branch.name not in {"singular", "joint_submodular"}):
-        raise ValueError("compensation is full, or none with singular or joint_submodular")
+    if branch.compensation not in {"full", "none"}:
+        raise ValueError("compensation is full or none")
     if branch.objective not in {"kl", "spread"} or (branch.objective == "spread" and branch.curvature != "kfac"):
         raise ValueError("objective is kl, or spread with K-FAC curvature")
     if branch.factor_backend not in {"memory", "streaming"} or (branch.factor_backend == "streaming" and branch.curvature != "kfac"):
         raise ValueError("factor_backend is memory, or streaming with K-FAC curvature")
-    if branch.target not in {"model", "labels"} or (branch.target == "labels" and branch.name not in {"singular", "joint_submodular"}):
-        raise ValueError("target is model, or labels with singular or joint_submodular")
+    if branch.factor_backend == "streaming" and branch.replay:
+        raise ValueError("replay already holds one layer's factors at a time; streaming applies without replay")
+    if branch.target not in {"model", "labels"}:
+        raise ValueError("target is model or labels")
+    if not isinstance(branch.rounds, int) or branch.rounds < 1 or not isinstance(branch.round_curvature, bool):
+        raise ValueError("rounds is a positive integer and round_curvature true or false")
+    if branch.round_curvature and (branch.rounds < 2 or not branch.replay):
+        raise ValueError("round_curvature re-estimates a layer between its passes: it needs rounds > 1 and replay "
+                         "(without replay, smaller schedule steps re-estimate the same way)")
+    if branch.target == "labels" and branch.unit != "weight":
+        raise ValueError("target=labels supports unit=weight")
+
+
+@dataclass(frozen=True)
+class Cut:
+    """One way to remove a structure's units: unit u deletes rows `index[u]` (axis 0, their first `fan` columns) or
+    columns `index[u]` (axis 1) of module `name`."""
+    name: str
+    axis: int
+    fan: int | None
+    index: torch.Tensor
+
+
+@dataclass(frozen=True)
+class Structure:
+    """Units removed by any one of their `cuts`, after which cleanup removes all of their `parts`."""
+    cuts: tuple
+    parts: tuple
+
+
+def conditioned(a, fan):
+    """Second moments of a row's first `fan` inputs with the rest of the row (its bias) left free to compensate: the
+    Schur complement, which is the inverse of that block of the inverse."""
+    if fan == a.shape[0]:
+        return a
+    return a[:fan, :fan] - a[:fan, fan:] @ torch.linalg.solve(a[fan:, fan:], a[fan:, :fan])
+
+
+def blocks(matrix, index, *, invert):
+    """matrix[index_u, index_u] for every unit, inverted when `invert`. Restricted inverses hold dead coordinates as
+    zero rows and columns, so the inverse of the live part (dead diagonal set to one, then zeroed) is the pseudo-inverse."""
+    index = index.to(matrix.device)
+    block = matrix[index[:, :, None], index[:, None, :]]
+    if not invert:
+        return block
+    dead = block.diagonal(dim1=1, dim2=2) <= 0
+    inverse = torch.linalg.inv(block + torch.diag_embed(dead.to(block.dtype))) if index.shape[1] > 1 else 1 / (block + dead[:, :, None])
+    return inverse.masked_fill(dead[:, :, None] | dead[:, None, :], 0.)
+
+
+def structure_costs(left, right, weights, cut):
+    """0.5 sum_bc weights[u,b,c] <left_b, right_c> over each unit's rows or columns: the K-FAC cost of deleting them
+    together (exact OBS with inverse blocks, OBD with factor blocks)."""
+    index = cut.index.to(left.device)
+    if cut.axis == 0:
+        return .5 * torch.einsum("ubc,ubf,ucf->u", weights, left[index], right[index])
+    return .5 * torch.einsum("ubc,fub,fuc->u", weights, left[:, index], right[:, index])
 
 
 def trusted(propose):
@@ -67,11 +124,6 @@ def trusted(propose):
     return search
 
 
-def full(module):
-    return (torch.cat((module.weight.detach(), module.bias.detach()[:, None]), 1)
-            if module.bias is not None else module.weight.detach().clone())
-
-
 @torch.no_grad()
 def write(module, values):
     module.weight.copy_(values[:, :module.in_features].to(module.weight))
@@ -80,24 +132,22 @@ def write(module, values):
 
 
 class Coefficients:
-    def __init__(self, problem, branch, *, permanent):
-        self.problem, self.branch = problem, branch
+    """The pruned coefficients of one method. With `cleanup` (methods that chase the savings K) every install is
+    canonicalized, so each reported point is already cleaned; otherwise the path holds only the method's own
+    deletions and cleanup is just reported alongside."""
+    def __init__(self, problem, branch, *, cleanup):
+        self.problem, self.branch, self.cleanup = problem, branch, cleanup
         model, extra = problem.model, problem.extra
         model.eval()
-        self.modules = (problem.affine_modules() if hasattr(problem, "affine_modules") else
-                        {name: module for name, module in model.named_modules() if type(module) is nn.Linear})
+        self.modules = problem.affine_modules()
         self.device = problem.cfg.runtime.get("state_device", problem.device)
         self.initial = {name: full(module).ne(0).to(self.device) for name, module in self.modules.items()}
-        if permanent:
-            extra["live"] = {name: torch.ones_like(mask) for name, mask in self.initial.items()}
+        extra["live"] = {name: torch.ones_like(mask) for name, mask in self.initial.items()}
         extra["pruned_coordinate_convention"] = "live"
-        chains = problem.linear_chains() if hasattr(problem, "linear_chains") else linear_chains(model)
-        self.chains = [(names, chain.activations) for chain in chains
-                       if set(names := tuple(weight.rpartition(".")[0] for weight in chain.weights)) <= self.modules.keys()]
-        groups = problem.gated_groups() if hasattr(problem, "gated_groups") else []
-        self.gated = [group for group in groups if set(group.names) <= self.modules.keys()]
-        # Downstream biases absorb folded constants, so they are never deletion candidates.
-        self.protected = {name for names, _ in self.chains for name in names[1:] if self.modules[name].bias is not None}
+        self.chains, self.gated, self.attention = problem.cleanup_groups()
+        # Under cleanup, downstream biases absorb folded constants, so they are never deletion candidates.
+        self.protected = {name for name in [name for names, _ in self.chains for name in names[1:]] +
+                          [group.o for group in self.attention] if cleanup and self.modules[name].bias is not None}
         if (branch.objective == "spread" or branch.target == "labels") and hasattr(problem, "b_sequences"):
             raise ValueError("objective=spread and target=labels currently need a supervised benchmark")
         self.linear = {}
@@ -108,18 +158,16 @@ class Coefficients:
         module = self.modules[name]
         return module.in_features + int(self.branch.affine and module.bias is not None)
 
-    def value(self, name, dtype=torch.float64):
-        return full(self.modules[name])[:, :self.width(name)].to(dtype)
+    def value(self, name, dtype=None):
+        return full(self.modules[name])[:, :self.width(name)].to(dtype or getattr(torch, self.branch.estimation.dtype))
 
     def live(self, name):
-        """Free coordinates: everything, or for permanent deletions everything not yet deleted."""
-        live = self.problem.extra.get("live")
-        mask = live[name] if live is not None else torch.ones_like(self.initial[name])
-        return mask[:, :self.width(name)].to(self.problem.device)
+        """Free coordinates: deletions are permanent, so everything not yet deleted."""
+        return self.problem.extra["live"][name][:, :self.width(name)].to(self.problem.device)
 
     def candidates(self, name):
         """Deletable coordinates: initially nonzero, still live, not a protected folding bias."""
-        mask = self.initial[name] & self.problem.extra.get("live", self.initial)[name]
+        mask = self.initial[name] & self.problem.extra["live"][name]
         if name in self.protected:
             mask[:, -1] = False
         return mask[:, :self.width(name)].to(self.problem.device)
@@ -132,7 +180,7 @@ class Coefficients:
             edges = tuple((left, right, self.modules[left].in_features) for left, right in zip(names, names[1:]))
             units.append((names, edges[0] if len(edges) == 1 else edges))
             used.update(names)
-        for group in self.gated:
+        for group in self.gated + self.attention:
             units.append((group.names, group))
             used.update(group.names)
         return units + ([((name,), None) for name in self.modules if name not in used] if self.branch.unit == "both" else [])
@@ -146,13 +194,34 @@ class Coefficients:
             groups.setdefault(self.problem.stage(unit[0][0]), []).append(unit)
         return [groups[key] for key in sorted(groups)]
 
-    def neurons(self, pair):
-        """Hidden units of a canonical group: (incoming rows, outgoing column) per neuron, as module/axis options."""
+    def structures(self, pair, *, nested=False):
+        """Removable structures of a canonical group; `nested` adds whole heads, which overlap their dimensions."""
+        modules = self.modules
         if isinstance(pair, GatedGroup):
-            return [((pair.gate, 0, self.modules[pair.gate].in_features), (pair.up, 0, self.modules[pair.up].in_features),
-                     (pair.down, 1, None))]
+            units = torch.arange(modules[pair.gate].out_features)[:, None]
+            cuts = (Cut(pair.gate, 0, modules[pair.gate].in_features, units), Cut(pair.up, 0, modules[pair.up].in_features, units),
+                    Cut(pair.down, 1, None, units))
+            return [Structure(cuts, cuts)]
+        if isinstance(pair, AttentionGroup):
+            q, k, v, o = pair.names
+            width, fan = modules[q].out_features, modules[v].in_features
+            dims, heads, scores = torch.arange(width)[:, None], head_rows(pair.heads, width), score_dims(pair.heads, width, pair.rotary)
+            values = (Cut(v, 0, fan, dims), Cut(o, 1, None, dims))
+            # A query cut takes the bias too (a constant query still weighs keys); a key bias never matters.
+            quiet = (Cut(q, 0, self.width(q), scores),) if modules[q].bias is None or self.branch.affine else ()
+            structures = [Structure(values, values),
+                          Structure(quiet + (Cut(k, 0, self.width(k), scores),), (Cut(q, 0, None, scores), Cut(k, 0, None, scores)))]
+            if nested:
+                head = (Cut(v, 0, fan, heads), Cut(o, 1, None, heads))
+                structures.append(Structure(head, head + (Cut(q, 0, None, heads), Cut(k, 0, None, heads))))
+            return structures
         edges = [pair] if pair is not None and not isinstance(pair[0], tuple) else list(pair or ())
-        return [((left, 0, fan_in), (right, 1, None)) for left, right, fan_in in edges]
+        result = []
+        for left, right, fan in edges:
+            units = torch.arange(modules[left].out_features)[:, None]
+            cuts = (Cut(left, 0, fan, units), Cut(right, 1, None, units))
+            result.append(Structure(cuts, cuts))
+        return result
 
     def expand(self, name, value):
         module = self.modules[name]
@@ -160,23 +229,14 @@ class Coefficients:
             value = torch.cat((value, module.bias.detach()[:, None].to(value)), 1)
         return value
 
-    def canonicalize(self, values):
-        """Function-preserving cleanup of every canonical group whose matrices are all in `values` (in place)."""
-        for names, activations in self.chains:
-            if set(names) <= values.keys():
-                canonicalize_mlp_tensors([values[name][:, :self.modules[name].in_features] for name in names],
-                                         [values[name][:, -1] if self.modules[name].bias is not None else None for name in names],
-                                         activations)
-        for group in self.gated:
-            if set(group.names) <= values.keys():
-                canonicalize_gated(*(values[name] for name in group.names))
-
     def removed(self, names, values=None):
-        """Initially nonzero coordinates that are zero now, or would be after installing `values` and cleanup."""
-        current = {name: full(self.modules[name]).double() for name in names}
+        """Initially nonzero coordinates that are zero now, or would be after installing `values`."""
+        current = {name: full(self.modules[name]) for name in names}
         if values is not None:
+            current = {name: value.double() for name, value in current.items()}
             current.update({name: self.expand(name, value).double() for name, value in values.items()})
-            self.canonicalize(current)
+            if self.cleanup:
+                self.problem.cleanup(current)
         return sum(int((self.initial[name] & current[name].eq(0).to(self.device)).sum()) for name in names)
 
     def size(self, names):
@@ -185,15 +245,15 @@ class Coefficients:
     @torch.no_grad()
     def install(self, values):
         full_values = {name: self.expand(name, value).double() for name, value in values.items()}
-        touched = set(full_values)
-        for names in [names for names, _ in self.chains] + [group.names for group in self.gated]:
-            if touched & set(names):
-                full_values.update({name: full(self.modules[name]).double() for name in names if name not in full_values})
-        self.canonicalize(full_values)
+        if self.cleanup:
+            touched = set(full_values)
+            for names in [names for names, _ in self.chains] + [group.names for group in self.gated + self.attention]:
+                if touched & set(names):
+                    full_values.update({name: full(self.modules[name]).double() for name in names if name not in full_values})
+            self.problem.cleanup(full_values)
         for name, value in full_values.items():
             write(self.modules[name], value)
-            if "live" in self.problem.extra:
-                self.problem.extra["live"][name] &= ~(value.eq(0).to(self.device) & self.initial[name])
+            self.problem.extra["live"][name] &= ~(value.eq(0).to(self.device) & self.initial[name])
         self.account(full_values)
 
     def account(self, names=None):
@@ -226,7 +286,8 @@ class Coefficients:
             b_inputs=torch.cat(problem.b_sequences).to(x.device) if language else None,
             max_b_tokens=(sampling.b_tokens or None) if language else None,
             a_batch_size=sampling.activation_batch_size if language else None,
-            b_batch_size=sampling.b_batch_size if language else None, weights=weights)
+            b_batch_size=sampling.b_batch_size if language else None, weights=weights,
+            checkpoint=decoder_layers(problem.model) if language and sampling.b_checkpoint else ())
         if self.branch.target == "labels":
             self.linear.update(self.label_gradient(names, estimation))
         return {name: (a[:self.width(name), :self.width(name)], b) for name, (a, b) in factors.items()}
@@ -245,7 +306,6 @@ class Coefficients:
     def label_gradient(self, names, estimation):
         """Mean gradient of the true-label loss on the selection split, zero on coordinates no longer live."""
         data = self.problem.splits["selection"]
-        batches = data if isinstance(data, DataLoader) else DataLoader(TensorDataset(*data), batch_size=estimation.batch)
         parameters = [parameter for name in names for parameter in (self.modules[name].weight, self.modules[name].bias)
                       if parameter is not None]
         required = [parameter.requires_grad for parameter in parameters]
@@ -254,11 +314,9 @@ class Coefficients:
             for parameter in parameters:
                 parameter.requires_grad_(True)
             with torch.enable_grad():
-                for x, y in batches:
+                for x, y in tensor_batches(data, estimation.batch):
                     output = self.problem.model(x.to(self.problem.device))
-                    output, y = output.logits if hasattr(output, "logits") else output, y.to(self.problem.device)
-                    loss = (F.cross_entropy(output, y, reduction="sum") if output.shape[-1] > 1 else
-                            F.binary_cross_entropy_with_logits(output.flatten(), y.to(output).flatten(), reduction="sum"))
+                    loss = prediction_loss(output, y.to(self.problem.device)).sum()
                     for total, gradient in zip(totals, torch.autograd.grad(loss, parameters)):
                         total += gradient.double()
                     count += len(y)
@@ -270,26 +328,8 @@ class Coefficients:
             gradient = next(totals) / count
             if self.modules[name].bias is not None:
                 gradient = torch.cat((gradient, next(totals)[:, None] / count), 1)
-            result[name] = gradient[:, :self.width(name)].masked_fill(~self.live(name), 0.)
+            result[name] = gradient[:, :self.width(name)].masked_fill(~self.live(name), 0.).to(getattr(torch, estimation.dtype))
         return result
-
-    def fisher(self, names, estimation, dtype):
-        network = Network(self.problem, canonicalization=False)
-        network.masks = {name: torch.ones_like(value, dtype=torch.bool) for name, value in network.parameters.items()}
-        x, _ = self.problem.fisher_data(estimation.n, estimation.seed)
-        columns, slices, start = [], {}, 0
-        for name in names:
-            index = network.indices(parameter_name(name, "weight"))
-            if self.width(name) > self.modules[name].in_features:
-                index = torch.cat((index, network.indices(parameter_name(name, "bias"))[:, None]), 1)
-            slices[name] = start, start + index.numel(), index.shape
-            columns.append(index.flatten())
-            start += index.numel()
-        columns = torch.cat(columns)
-        fisher = Fisher(network, x, batch_size=estimation.batch, likelihood=estimation.likelihood, variance=estimation.variance)
-        if len(x) * fisher_outputs(network, x) * len(columns) > 2e9:
-            raise ValueError("Exact Fisher rows exceed memory; use curvature=kfac on this model")
-        return RowsFisher(torch.cat([rows[:, columns] for rows in fisher.batches()]), slices, dtype)
 
     @contextlib.contextmanager
     def store(self):
@@ -310,10 +350,59 @@ class Coefficients:
             for name, factors in self.factors(names, estimation).items():
                 store[name] = factors
 
+    @contextlib.contextmanager
+    def estimates(self, units, estimation):
+        """Replay estimates each stage only when reached; otherwise freeze curvature before any unit is pruned."""
+        if self.branch.replay:
+            def stages():
+                for stage in self.stages(units):
+                    store = Store()
+                    self.snapshot(stage, store, estimation)
+                    yield stage, store
+            yield stages()
+        else:
+            with self.store() as store:
+                self.snapshot(units, store, estimation)
+                yield [(units, store)]
+
+    def step(self, target, prune, progress):
+        """One schedule step of a K-FAC branch. Curvature is estimated per batch (one layer under replay, else every
+        unit); each batch runs `branch.rounds` passes, re-estimating its curvature between passes with
+        `branch.round_curvature`. A pass gives each solve group (the batch under global scope, each unit under local)
+        an equal share of what it still needs; `prune(group, store, quota, history)` selects, compensates and
+        installs, and returns its neuron cuts."""
+        branch, problem, started, history, cuts = self.branch, self.problem, time.perf_counter(), [], 0
+        before, rounds = problem.remaining(), branch.rounds
+        with self.estimates(self.units(), branch.estimation) as batches:
+            for batch, store in batches:
+                groups = [batch] if branch.scope == "global" else [[unit] for unit in batch]
+                for round_index in range(rounds):
+                    if round_index and branch.round_curvature:
+                        self.snapshot(batch, store, branch.estimation)
+                    for group in groups:
+                        first = len(history)
+                        remaining = self.required(target, None if branch.scope == "global" else group[0][0])
+                        cuts += prune(group, store, math.ceil(remaining / (rounds - round_index)), history)
+                        for row in history[first:]:
+                            row["round"] = round_index
+                        progress(len(history), history, time.perf_counter() - started)
+                # Overlapping candidates (a weight inside a chosen structure) can leave a group short; top it up.
+                for group in groups:
+                    remaining = self.required(target, None if branch.scope == "global" else group[0][0])
+                    while remaining > 0:
+                        first = len(history)
+                        cuts += prune(group, store, remaining, history)
+                        for row in history[first:]:
+                            row["round"] = rounds
+                        left = self.required(target, None if branch.scope == "global" else group[0][0])
+                        if left >= remaining:
+                            break
+                        remaining = left
+                progress(len(history), history, time.perf_counter() - started)
+        return {"layers": history, "new_removed": before - problem.remaining(), "neuron_cuts": cuts,
+                "predicted_fisher_damage": sum(row["predicted_fisher_damage"] for row in history)}
+
     def metric(self, store, names, *, inverses):
-        return KFAC({name: store.get(name, self.problem.device) for name in names}, inverses=inverses)
+        return KFAC({name: store.get(name, self.problem.device) for name in names}, inverses=inverses,
+                    live={name: self.live(name) for name in names})
 
-
-def fisher_outputs(network, x):
-    with torch.no_grad():
-        return network.logits(network.parameters, x[:1]).numel()

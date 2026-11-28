@@ -3,8 +3,6 @@ defaults:
 - _self_
 name: joint
 curvature: fisher
-schedule:
-  mode: greedy
 options:
   lambda_u: 1.0e-08
   lambda_d: 1.0e-07

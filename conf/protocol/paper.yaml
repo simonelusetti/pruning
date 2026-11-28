@@ -1,0 +1,6 @@
+defaults:
+- default
+- _self_
+mode: paper
+validation: false
+seed: null

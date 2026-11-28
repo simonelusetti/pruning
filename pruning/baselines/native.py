@@ -1,11 +1,11 @@
-"""Authors' programs as methods of the shared engine.
-
-Each proposal runs the pinned program at one target from the dense model and saves its output. `native_eval.py`
-then scores that output on our token windows inside the program's own environment, so validation stopping,
-held-out loss, parameter accounting, and inference measurement follow the same protocol as every other method."""
+"""Pinned authors' programs with native evaluation or shared validation of one target."""
 from __future__ import annotations
 
+import ast
+import gzip
 import json
+import math
+import hashlib
 import os
 import re
 import shutil
@@ -14,17 +14,22 @@ import sys
 from pathlib import Path
 
 import torch
-from transformers import AutoConfig, AutoTokenizer
+from omegaconf import OmegaConf
+from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
-from pruning.baselines.specs import SPECS
+from pruning.baselines.specs import DATA_SOURCES, SPECS
 from pruning.models.opt import language_splits
-from pruning.paths import BASELINE_CACHE, BASELINE_VENDOR, MODEL_CACHE, ROOT
+from pruning.paths import BASELINE_CACHE, BASELINE_VENDOR, CHECKPOINTS, MODEL_CACHE, ROOT
+from pruning.engine import targets
+from pruning.evaluation import loss_change
+from pruning.results import Recorder
 
 COMPAT = Path(__file__).resolve().parent / "compat"
 EVALUATE = Path(__file__).resolve().parent / "native_eval.py"
 NUMBER = r"([0-9.eE+-]+|nan|inf)"
 # The programs' own perplexity reports, kept as a cross-check on our evaluation of their outputs.
-REPORTED = {"wanda": "wikitext perplexity " + NUMBER,
+REPORTED = {"sparsegpt": "Perplexity: " + NUMBER,
+            "wanda": "wikitext perplexity " + NUMBER,
             "flap": "ppl on wikitext " + NUMBER, "slicegpt": "After rotating and slicing " + NUMBER,
             "llm_pruner": r"PPL after pruning: \{'wikitext2': " + NUMBER}
 
@@ -36,7 +41,7 @@ def git_head(repo: Path) -> str:
 
 def package_versions(python: str):
     code = ("import importlib.metadata as m,json; out={}\n"
-            "for x in ['torch','transformers','datasets','accelerate','sentencepiece','safetensors']:\n"
+            "for x in ['torch','transformers','datasets','accelerate','sentencepiece','safetensors','torchvision','nngeometry']:\n"
             " try: out[x]=m.version(x)\n except m.PackageNotFoundError: out[x]=None\n"
             "print(json.dumps(out))")
     try:
@@ -53,26 +58,70 @@ def version_mismatches(program: str, versions):
             if versions.get(name) is None or not versions[name].startswith(expected)]
 
 
-def build_command(program, python, repo, model, target, seed, output) -> list[str]:
+def build_command(program, python, repo, model, target, seed, output, *, save_model=True) -> list[str]:
     spec = SPECS[program]
     script, nsamples = str(repo / spec["script"]), str(spec["nsamples"])
+    if program == "sparsegpt":
+        return [python, script, model, "c4", "--seed", str(seed), "--nsamples", nsamples,
+                "--sparsity", str(target), "--percdamp", "0.01", "--blocksize", "128"] + (
+                    ["--save", str(output)] if save_model else [])
     if program == "wanda":
         return [python, script, "--model", model, "--seed", str(seed), "--nsamples", nsamples,
                 "--sparsity_ratio", str(target), "--sparsity_type", "unstructured", "--prune_method", "wanda",
-                "--cache_dir", str(MODEL_CACHE), "--save_model", str(output)]
+                "--cache_dir", str(MODEL_CACHE), "--save", str(output.parent / "metrics")] + (
+                    ["--save_model", str(output)] if save_model else [])
     if program == "slicegpt":
         return [python, script, "--model", model, "--cal-dataset", spec["dataset"], "--cal-nsamples", nsamples,
                 "--cal-max-seqlen", str(spec["seqlen"]), "--seed", str(seed), "--sparsity", str(target),
-                "--device", "cuda:0", "--no-wandb", "--save-dir", str(output)]
+                "--device", "cuda:0", "--cal-batch-size", "1", "--ppl-eval-batch-size", "1",
+                "--no-wandb"] + (["--save-dir", str(output)] if save_model else [])
     if program == "llm_pruner":
         layers = ["--block_mlp_layer_start", "4", "--block_mlp_layer_end", "30",
                   "--block_attention_layer_start", "4", "--block_attention_layer_end", "30"]
         return [python, script, "--base_model", model, "--pruning_ratio", str(target), "--device", "cpu",
                 "--eval_device", "cuda", "--block_wise", *layers, "--save_ckpt_log_name", str(output),
-                "--pruner_type", "taylor", "--taylor", "param_first", "--seed", str(seed), "--save_model"]
+                "--pruner_type", "taylor", "--taylor", "param_first", "--seed", str(seed),
+                "--num_examples", nsamples, "--max_seq_len", "128"] + (["--save_model"] if save_model else [])
     return [python, script, "--model", model, "--seed", str(seed), "--nsamples", nsamples,
             "--pruning_ratio", str(target), "--remove_heads", "-1", "--metrics", "WIFV", "--structure", "AL-AM",
-            "--prune_method", "flap", "--cache_dir", str(MODEL_CACHE), "--save_model", str(output)]
+            "--prune_method", "flap", "--cache_dir", str(MODEL_CACHE), "--eval"] + (
+                ["--save_model", str(output)] if save_model else [])
+
+
+def prepare_native(cfg, program):
+    spec = SPECS[program]
+    if program != "berman":
+        sampling = cfg.sampling
+        if (cfg.benchmark.model != spec["model"] or sampling.dataset != spec["dataset"] or
+                sampling.calibration_sequences != spec["nsamples"] or sampling.context != spec["seqlen"]):
+            raise ValueError(f"{cfg.benchmark.name} does not match {program}'s model and calibration")
+        if not str(cfg.runtime.device).startswith("cuda"):
+            raise ValueError("native language programs require runtime.device=cuda:N")
+    repo = BASELINE_VENDOR / program
+    head = git_head(repo)
+    if head != spec["commit"]:
+        raise RuntimeError(f"{program} source is {head}, expected {spec['commit']}; run bootstrap.py")
+    python = str(ROOT / (cfg.runtime.python or spec["python"]))
+    versions = package_versions(python)
+    mismatches = version_mismatches(program, versions)
+    if mismatches and not cfg.branch.options.get("allow_version_mismatch", False):
+        raise RuntimeError("native environment mismatch: " + "; ".join(mismatches))
+    paths = [str(COMPAT), str(repo / "src" if program == "slicegpt" else repo), str(ROOT)]
+    env = os.environ.copy()
+    env.update(PYTHONUNBUFFERED="1", OMP_NUM_THREADS=str(cfg.runtime.threads),
+               CUDA_VISIBLE_DEVICES=(str(cfg.runtime.device).partition(":")[2] or "0")
+               if str(cfg.runtime.device).startswith("cuda") else "",
+               HF_HOME=str(BASELINE_CACHE), HF_DATASETS_CACHE=str(BASELINE_CACHE / "datasets"),
+               TRANSFORMERS_CACHE=str(MODEL_CACHE), HUGGINGFACE_HUB_CACHE=str(MODEL_CACHE),
+               PRUNING_NATIVE_DATA_SOURCES=json.dumps(DATA_SOURCES),
+               PYTHONPATH=os.pathsep.join([*paths, *filter(None, [os.environ.get("PYTHONPATH")])]))
+    metadata = {"source_commit": head, "package_versions": versions, "version_mismatches": mismatches,
+                "paper": spec["paper"], "model": spec["model"], "paper_model": spec.get("paper_model", spec["model"]),
+                "calibration": {key: spec[key] for key in ("dataset", "nsamples", "seqlen") if key in spec}}
+    if program != "berman":
+        metadata.update(data_sources=DATA_SOURCES,
+                        dataset_compat_sha256=hashlib.sha256((COMPAT / "sitecustomize.py").read_bytes()).hexdigest())
+    return repo, python, env, metadata
 
 
 def run_and_tee(command, cwd, env, log_path):
@@ -83,6 +132,7 @@ def run_and_tee(command, cwd, env, log_path):
         for line in process.stdout:
             sys.stdout.write(line)
             log.write(line)
+            log.flush()
         return process.wait()
 
 
@@ -92,27 +142,7 @@ class NativeProblem:
     def __init__(self, cfg, run):
         self.cfg, self.program = cfg, cfg.branch.options.program
         spec = SPECS[self.program]
-        sampling = cfg.sampling
-        if (cfg.benchmark.model != spec["model"] or sampling.dataset != spec["dataset"] or
-                sampling.calibration_sequences != spec["nsamples"] or sampling.context != spec["seqlen"]):
-            raise ValueError(f"{cfg.benchmark.name} does not reproduce {self.program}'s published model and calibration")
-        if not str(cfg.runtime.device).startswith("cuda"):
-            raise ValueError("native programs require runtime.device=cuda:N")
-        self.repo = BASELINE_VENDOR / self.program
-        head = git_head(self.repo)
-        if head != spec["commit"]:
-            raise RuntimeError(f"{self.program} source is {head}, expected {spec['commit']}; run bootstrap.py")
-        self.python = str(ROOT / (cfg.runtime.python or spec["python"]))
-        versions = package_versions(self.python)
-        mismatches = version_mismatches(self.program, versions)
-        if mismatches and not cfg.branch.options.allow_version_mismatch:
-            raise RuntimeError("native environment mismatch: " + "; ".join(mismatches))
-        self.env = os.environ.copy()
-        paths = [str(self.repo / "src")] if self.program == "slicegpt" else [str(COMPAT), str(self.repo)]
-        self.env.update(PYTHONUNBUFFERED="1", CUDA_VISIBLE_DEVICES=str(cfg.runtime.device).partition(":")[2] or "0",
-                        HF_HOME=str(BASELINE_CACHE), HF_DATASETS_CACHE=str(BASELINE_CACHE / "datasets"),
-                        TRANSFORMERS_CACHE=str(MODEL_CACHE), HUGGINGFACE_HUB_CACHE=str(MODEL_CACHE),
-                        PYTHONPATH=os.pathsep.join([*paths, *filter(None, [os.environ.get("PYTHONPATH")])]))
+        self.repo, self.python, self.env, metadata = prepare_native(cfg, self.program)
         tokenizer = AutoTokenizer.from_pretrained(spec["model"], cache_dir=MODEL_CACHE,
                                                   use_fast=cfg.benchmark.get("tokenizer_fast", False))
         positions = AutoConfig.from_pretrained(spec["model"], cache_dir=MODEL_CACHE).max_position_embeddings
@@ -120,8 +150,7 @@ class NativeProblem:
         self.work = run.path / "native"
         self.work.mkdir(exist_ok=True)
         torch.save({name: torch.cat(values) for name, values in self.splits.items() if values}, self.work / "tokens.pt")
-        self.metadata = {"source_commit": head, "package_versions": versions, "version_mismatches": mismatches,
-                         "paper": spec["paper"], "model": spec["model"], "paper_model": spec.get("paper_model", spec["model"]),
+        self.metadata = {**metadata,
                          "model_dtype": cfg.benchmark.dtype,
                          "parameter_accounting": "nonzero decoder-layer coefficients, norms excluded",
                          "calibration": {"dataset": spec["dataset"], "nsamples": spec["nsamples"], "seqlen": spec["seqlen"]}}
@@ -190,3 +219,144 @@ class NativeMethod:
         shutil.rmtree(output)
         reported = re.findall(REPORTED[problem.program], (step / "stdout.log").read_text(encoding="utf-8"))
         return {"native_reported_ppl": float(reported[-1])} if reported else {}
+
+
+def perplexities(program, text):
+    if program == "sparsegpt":
+        found = re.findall(r"(?ms)^(wikitext2|ptb|c4)\s*$.*?^Perplexity:\s*" + NUMBER, text)
+        result = {dataset: float(value) for dataset, value in found}
+        expected = {"wikitext2", "ptb", "c4"}
+    elif program == "llm_pruner":
+        found = re.findall(r"PPL after pruning:\s*(\{[^\n]+\})", text)
+        result = ast.literal_eval(found[-1]) if found else {}
+        expected = {"wikitext2", "ptb"}
+    else:
+        found = re.findall(REPORTED[program], text)
+        result = {"wikitext2": float(found[-1])} if found else {}
+        expected = {"wikitext2"}
+    if result.keys() != expected or any(not math.isfinite(value) or value <= 0 for value in result.values()):
+        raise RuntimeError(f"Missing or invalid native {program} perplexities: {result}")
+    return result
+
+
+def berman_command(cfg, repo, python, output):
+    config = OmegaConf.load(repo / "configs/nn_mnist.yaml")
+    checkpoint = CHECKPOINTS / "berman/simplenn_mnist_official.pt"
+    if not checkpoint.is_file():
+        raise FileNotFoundError(checkpoint)
+    data = BASELINE_CACHE / "berman"
+    # The authors' loader and torchvision each append a MNIST directory.
+    raw = data / "MNIST/MNIST/raw"
+    raw.mkdir(parents=True, exist_ok=True)
+    for compressed in (data / "mnist").glob("*.gz"):
+        destination = raw / compressed.stem
+        if not destination.exists():
+            with gzip.open(compressed, "rb") as source, destination.open("wb") as target:
+                shutil.copyfileobj(source, target)
+    config.paths.pretrained_model_path = str(checkpoint)
+    config.paths.dataset_path = str(data)
+    config.paths.results_dir = str(output)
+    config.pruning.pruning_scheme = cfg.branch.options.scheme
+    config.pruning.sweep.end = targets(cfg.schedule)[-1]
+    config.pruning.sweep.step = (cfg.schedule.step_size if cfg.schedule.mode == "progressive" else
+                                 cfg.schedule.target or 1.)
+    config.training.num_workers = 0
+    config.plots.save_plots = False
+    config_path = output.parent / "config.yaml"
+    OmegaConf.save(config, config_path)
+    from pruning.models.mnist import test_splits
+    indices = output.parent / "reporting_indices.json"
+    indices.write_text(json.dumps(test_splits(cfg, 10_000)["reporting"].tolist()))
+    command = [python, str(ROOT / "pruning/baselines/berman_loss.py"), str(config_path), str(indices),
+               str(output.parent / "reporting_losses.json")]
+    return command, hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+
+
+def weight_share(model):
+    """Share of all parameters held by decoder-layer linear weights, what weight-sparsity programs prune."""
+    config = AutoConfig.from_pretrained(model, cache_dir=MODEL_CACHE)
+    with torch.device("meta"):
+        network = AutoModelForCausalLM.from_config(config)
+    layers = network.model.decoder.layers if config.model_type == "opt" else network.model.layers
+    pruned = sum(module.weight.numel() for layer in layers for module in layer.modules() if isinstance(module, torch.nn.Linear))
+    return pruned / sum(parameter.numel() for parameter in network.parameters())
+
+
+def total_removed(program, model, target, text):
+    """Share of all model parameters an authors' program removed, from its target or its own log."""
+    if program in {"sparsegpt", "wanda"}:
+        return target * weight_share(model)
+    if program == "llm_pruner":
+        before, after = map(int, re.findall(r"#Param before: (\d+), #Param after: (\d+)", text)[-1])
+        return 1 - after / before
+    if program == "slicegpt":
+        return float(re.findall(r"sliced fraction (-?[\d.]+)", text)[-1])
+    remaining = [float(value) for value in re.findall(r"layer \d+ sparsity ([\d.]+)", text)]
+    return (1 - sum(remaining) / len(remaining)) * weight_share(model)
+
+
+def perplexity_row(target, perplexity, removed):
+    """One curve point from an authors' program: its WikiText2 log-perplexity is our held-out loss, placed at the share
+    of all model parameters it removed."""
+    return {"step": int(target > 0), "target_sparsity": target, "removed_percent": 100 * target,
+            "model_removed_percent": 100 * removed, "accepted": True,
+            "heldout_loss": math.log(perplexity["wikitext2"]), **{f"perplexity_{key}": value for key, value in perplexity.items()}}
+
+
+def berman_curve(result, losses):
+    """Our held-out loss rows from the authors' sweep: evaluation 0 is their dense baseline, then one per ratio."""
+    reference, rows = torch.tensor(losses[0]), []
+    for step, (ratio, values) in enumerate(zip(result["results"]["pruning_ratio"], losses[1:])):
+        row = {"step": step, "target_sparsity": ratio, "removed_percent": 100 * ratio, "model_removed_percent": 100 * ratio,
+               "accepted": True,
+               **{f"heldout_{key}": value for key, value in loss_change(torch.tensor(values), reference).items()},
+               **{f"heldout_{key}": values_[step] for key, values_ in result["results"].items() if key != "pruning_ratio"}}
+        rows.append(row)
+    return rows
+
+
+def run_paper(cfg, run):
+    program = cfg.branch.options.program
+    if program == "berman" and (cfg.benchmark.name != "berman" or cfg.branch.options.scheme not in SPECS[program]["schemes"]):
+        raise ValueError("Native Berman requires benchmark=berman and one valid options.scheme")
+    repo, python, env, metadata = prepare_native(cfg, program)
+    spec = SPECS[program]
+    seed = spec["seed"] if cfg.protocol.seed is None else cfg.protocol.seed
+    env.update(FDIST_SEED=str(seed), FDIST_WORKERS="1")
+    recorder = Recorder(run, {**metadata, "benchmark": cfg.benchmark.name, "method": program,
+                             "label": f"native_{program} · paper", "device": cfg.runtime.device,
+                             "schedule": OmegaConf.to_container(cfg.schedule, resolve=True), "validation": False,
+                             "protocol": {"mode": "paper", "seed": seed, "reference": spec["reference"],
+                                          "evaluation": spec["evaluation"]}, "recovery": spec.get("recovery", "none")})
+    directory = run.path / "native"
+    directory.mkdir()
+    with recorder.proposal(0, cfg.schedule.target) as record:
+        if program == "berman":
+            command, checksum = berman_command(cfg, repo, python, directory / "results")
+            recorder.result["checkpoint_sha256"] = checksum
+            record["scheme"] = cfg.branch.options.scheme
+        else:
+            command = build_command(program, python, repo, spec["model"], cfg.schedule.target, seed,
+                                    directory / "model", save_model=False)
+        record.update(command=command, stdout=str(directory / "stdout.log"))
+        recorder.write()
+        if run_and_tee(command, repo, env, directory / "stdout.log"):
+            raise RuntimeError(f"{program} failed; see {directory / 'stdout.log'}")
+        if program == "berman":
+            files = list((directory / "results").rglob(f"{record['scheme']}_results.json"))
+            if len(files) != 1:
+                raise RuntimeError(f"Expected one native Berman result, found {len(files)}")
+            record.update(native_result=str(files[0]), metrics=json.loads(files[0].read_text()))
+            metrics = {f"auc_{key}": value for key, value in record["metrics"]["auc"].items()}
+            for row in berman_curve(record["metrics"], json.loads((directory / "reporting_losses.json").read_text())):
+                recorder.record(row)
+        else:
+            record["perplexity"] = perplexities(program, (directory / "stdout.log").read_text())
+            metrics = {f"ppl_{dataset}": value for dataset, value in record["perplexity"].items()}
+            text = (directory / "stdout.log").read_text()
+            recorder.record(perplexity_row(cfg.schedule.target, record["perplexity"],
+                                           total_removed(program, spec["model"], cfg.schedule.target, text)))
+        run.push_log(metrics, step=0)
+        record["status"] = "complete"
+    recorder.finish("max_steps" if targets(cfg.schedule)[-1] < cfg.schedule.target else "target_reached")
+    return metrics

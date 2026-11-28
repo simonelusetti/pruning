@@ -3,10 +3,9 @@ import gzip
 import struct
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-from torch.utils.data import DataLoader, TensorDataset
 from pruning.paths import ROOT
-from pruning.models.base import TorchProblem, compact_chain
+from pruning.models.base import SupervisedProblem, compact_chain
+from pruning.evaluation import tensor_batches
 from pruning.nnprune.canonicalize.mlp import canonicalize_linear_chain
 DATA = ROOT / "outputs/cache/native_baselines/berman/mnist"
 CHECKPOINT = ROOT / "outputs/checkpoints/berman/simplenn_mnist_official.pt"
@@ -41,10 +40,6 @@ def mnist():
     return train, test
 
 
-def loader(data, batch_size):
-    return DataLoader(TensorDataset(*data), batch_size=batch_size)
-
-
 def model(device):
     net = SimpleNN().to(device)
     net.load_state_dict(torch.load(CHECKPOINT, map_location=device, weights_only=True))
@@ -55,39 +50,32 @@ def linears(net):
     return net.net[0], net.net[2], net.net[4]
 
 
-@torch.inference_mode()
-def losses(net, batches, device):
-    return torch.cat([F.cross_entropy(net(x.to(device)), y.to(device), reduction="none").cpu()
-                      for x, y in batches])
-
-
-@torch.inference_mode()
-def accuracy(net, batches, device):
-    correct = sum(int((net(x.to(device)).argmax(1) == y.to(device)).sum()) for x, y in batches)
-    return correct / sum(len(y) for _, y in batches)
-
-
 def nonzero(net):
     return sum(int(torch.count_nonzero(p)) for p in net.parameters())
 
 
 @torch.inference_mode()
 def canonicalize(net):
-    canonicalize_linear_chain(linears(net), (F.relu, F.relu))
+    canonicalize_linear_chain(linears(net), (torch.relu, torch.relu))
 
 
-class MnistProblem(TorchProblem):
+def test_splits(cfg, count):
+    """Disjoint selection, validation and reporting indices into the MNIST test set."""
+    order = torch.randperm(count, generator=torch.Generator().manual_seed(cfg.benchmark.validation_split_seed))
+    a, b = cfg.benchmark.validation_a, cfg.benchmark.validation_b
+    return {"selection": order[:a], "validation": order[a:a + b], "reporting": order[a + b:]}
+
+
+class MnistProblem(SupervisedProblem):
+    dataset_name = "MNIST"
+
     def __init__(self, cfg):
         self.cfg = cfg
         self.device = torch.device(cfg.runtime.device)
         super().__init__(model(self.device))
         self.train, test = mnist()
-        generator = torch.Generator().manual_seed(cfg.benchmark.validation_split_seed)
-        order = torch.randperm(len(test[0]), generator=generator)
-        a, b = cfg.benchmark.validation_a, cfg.benchmark.validation_b
-        indices = {"selection": order[:a], "validation": order[a:a+b], "reporting": order[a+b:]}
-        self.splits = {name: loader((test[0][ids], test[1][ids]), cfg.benchmark.batch_size)
-                       for name, ids in indices.items()}
+        self.splits = {name: tensor_batches((test[0][ids], test[1][ids]), cfg.benchmark.batch_size)
+                       for name, ids in test_splits(cfg, len(test[0])).items()}
         self.total = sum(value.numel() for value in self.model.parameters())
         self.initial_nonzero = nonzero(self.model)
 
@@ -96,12 +84,5 @@ class MnistProblem(TorchProblem):
             return self.masked_remaining()
         return self.total - self.initial_nonzero + nonzero(self.model)
 
-    def losses(self, split):
-        return losses(self.model, self.splits[split], self.device).double()
-
     def compact(self):
         compact_chain(self.model.net, (0, 2, 4))
-
-    def split_metadata(self, split):
-        return {"dataset": "MNIST", "split": split, "count": len(self.splits[split].dataset),
-                "seed": self.cfg.benchmark.validation_split_seed}

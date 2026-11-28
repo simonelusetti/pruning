@@ -1,0 +1,8 @@
+name: native
+options:
+  program: berman
+  allow_version_mismatch: false
+  scheme: f_dist_iterative
+label: native_berman
+execution: target
+sparsity: 0.5

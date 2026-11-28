@@ -1,10 +1,7 @@
 name: native
-schedule:
-  mode: independent
-  targets: null
-  spacing: 0.05
-  maximum: ${protocol.max_removed}
 options:
   program: slicegpt
   allow_version_mismatch: false
 label: native_slicegpt
+execution: target
+sparsity: 0.25

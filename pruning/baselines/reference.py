@@ -4,13 +4,14 @@ import math
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 from pruning.nnprune.network import parameter_name
+from pruning.nnprune.tensors import lowest_masks
+from pruning.nnprune.hooks import capture_inputs
 
 
 class ReferenceBaseline:
     """Uncompensated ranking controls: magnitude, random or Wanda-style |W|·‖x‖ scores.
 
     scope=global ranks every pruned tensor together; scope=local removes the target fraction from each tensor."""
-    uses_selection = False
 
     def __init__(self, problem, branch):
         options = self.options = branch.options
@@ -25,17 +26,6 @@ class ReferenceBaseline:
 
     @torch.no_grad()
     def propose(self, problem, target, index, progress):
-        if hasattr(problem, "adapter"):
-            from pruning.nnprune.fdist_baseline import _prune_lowest
-            state, adapter = problem.state, problem.adapter
-            names = list(adapter.prunable)
-            if self.scores is None or self.options.refresh == "step":
-                self.scores = self.local_scores(problem, names)
-            sizes = {name: state.masks[name].numel() for name in names}
-            removed = {name: int((~state.masks[name]).sum()) for name in names}
-            count = sum(_prune_lowest(state, self.scores, names if name is None else [name], quota)
-                        for name, quota in self.counts(sizes, removed, target).items())
-            return {"kind": self.options.score, "n_deleted": count}
         parameters = dict(problem.model.named_parameters())
         if self.scores is None or self.options.refresh == "step":
             self.scores = self.model_scores(problem)
@@ -47,30 +37,16 @@ class ReferenceBaseline:
         for name, quota in self.counts({name: masks[name].numel() for name in names},
                                        {name: int((~masks[name]).sum()) for name in names}, target).items():
             group = names if name is None else [name]
-            flat = torch.cat([scores[key].flatten() for key in group])
-            chosen = flat.topk(min(quota, int(flat.isfinite().sum())), largest=False).indices
-            deleted, offset = torch.zeros_like(flat, dtype=torch.bool), 0
-            deleted[chosen] = True
-            for key in group:
-                local = deleted[offset:offset + parameters[key].numel()].view_as(parameters[key])
+            selected = lowest_masks({key: scores[key] for key in group},
+                                    min(quota, sum(int(scores[key].isfinite().sum()) for key in group)))
+            for key, local in selected.items():
                 parameters[key].masked_fill_(local, 0.)
                 masks[key] &= ~local
-                offset += parameters[key].numel()
-            count += len(chosen)
+            count += sum(int(mask.sum()) for mask in selected.values())
         return {"kind": self.options.score, "n_deleted": count}
 
-    def local_scores(self, problem, names):
-        adapter, state = problem.adapter, problem.state
-        if self.options.score == "wanda":
-            norms = adapter.input_norms(state)
-            return {name: state.params[name].abs() * norms[name] for name in names}
-        generator = torch.Generator(device=state.params[names[0]].device).manual_seed(problem.cfg.benchmark.seed + 11)
-        return {name: (state.params[name].abs() if self.options.score == "magnitude" else
-                       torch.rand(state.params[name].shape, device=state.params[name].device, generator=generator)) for name in names}
-
     def model_scores(self, problem):
-        modules = getattr(problem, "affine_modules", lambda: {name: module for name, module in problem.model.named_modules()
-                                                              if type(module) is torch.nn.Linear})()
+        modules = problem.affine_modules()
         parameters = {parameter_name(name, suffix): value for name, module in modules.items()
                       for suffix, value in module.named_parameters(recurse=False)
                       if suffix == "weight" or self.options.include_bias}
@@ -88,14 +64,9 @@ class ReferenceBaseline:
 def input_norms(model, modules, inputs, batch_size):
     squares = {name: module.weight.new_zeros(module.in_features, dtype=torch.float64) for name, module in modules.items()}
 
-    def capture(_module, args, key):
-        squares[key].add_(args[0].detach().reshape(-1, args[0].shape[-1]).double().square().sum(0))
-    handles = [module.register_forward_pre_hook(lambda module, args, key=name: capture(module, args, key))
-               for name, module in modules.items()]
-    try:
+    def capture(key, value):
+        squares[key].add_(value.detach().reshape(-1, value.shape[-1]).double().square().sum(0))
+    with capture_inputs(modules, capture):
         for (x,) in DataLoader(TensorDataset(inputs), batch_size=batch_size):
             model(x)
-    finally:
-        for handle in handles:
-            handle.remove()
     return {name: value.sqrt() for name, value in squares.items()}

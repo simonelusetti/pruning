@@ -1,10 +1,12 @@
 defaults:
 - sampling: default
-- benchmark: moons
-- branch: classic
+- benchmark: berman
+- branch: singular
 - protocol: default
+- schedule: default
 - runtime: default
 - _self_
+validation: ${oc.select:protocol.validation,true}
 forge:
   store: null
   on_finish: [python3, pruning/plot_results.py]

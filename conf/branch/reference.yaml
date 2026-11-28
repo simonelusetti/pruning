@@ -1,11 +1,5 @@
 name: reference
 scope: global
-calibration_refresh: fixed
-schedule:
-  mode: independent
-  targets: null
-  spacing: 0.05
-  maximum: ${protocol.max_removed}
 options:
   score: magnitude
   refresh: frozen
@@ -13,3 +7,5 @@ options:
   fisher_n: ${oc.select:benchmark.fisher_n,null}
   fisher_seed: ${oc.select:benchmark.fisher_seed,42}
   batch_size: 32
+execution: target
+sparsity: 0.5

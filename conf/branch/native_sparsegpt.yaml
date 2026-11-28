@@ -1,0 +1,7 @@
+name: native
+options:
+  program: sparsegpt
+  allow_version_mismatch: false
+label: native_sparsegpt
+execution: target
+sparsity: 0.5

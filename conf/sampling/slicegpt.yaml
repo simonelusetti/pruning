@@ -2,7 +2,6 @@ defaults:
 - default
 - _self_
 dataset: wikitext2
-calibration_sequences: 128
-b_sequences: 128
-refresh: fixed
+calibration_sequences: 1024
+b_sequences: 1024
 evaluation_batch_size: 1

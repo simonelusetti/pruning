@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 from pruning.models.opt import linear_layers, capture_first_inputs as capture_first_layer_inputs, forward_layer as layer_forward
 from pruning.baselines.sparsegpt import sparsegpt_matrix
+from pruning.nnprune.hooks import capture_inputs
 
 
 class WandaStats:
@@ -43,15 +44,8 @@ def collect_stats(layer, inputs, kwargs_list, kind: str):
     subset = linear_layers(layer)
     stats = {name: (HessianStats(mod) if kind == "sparsegpt" else WandaStats(mod))
              for name, mod in subset.items()}
-    handles = []
-    for name, mod in subset.items():
-        handles.append(mod.register_forward_pre_hook(
-            lambda _mod, args, key=name: stats[key].add(args[0].detach().cpu())))
-    try:
+    with capture_inputs(subset, lambda key, value: stats[key].add(value.detach().cpu())):
         layer_forward(layer, inputs, kwargs_list)
-    finally:
-        for handle in handles:
-            handle.remove()
     return subset, stats
 
 
@@ -72,7 +66,7 @@ def wanda_prune(module: nn.Linear, stats: WandaStats, sparsity: float):
 def sparsegpt_prune(module: nn.Linear, stats: HessianStats, sparsity: float,
                     percdamp: float, blocksize: int):
     values, _ = sparsegpt_matrix(
-        module.weight, stats.H, sparsity, percdamp, blocksize)
+        module.weight, stats.H, sparsity, percdamp, blocksize, fixed_mask=module.weight.eq(0))
     module.weight.copy_(values)
 
 
@@ -135,15 +129,9 @@ def run_flap(model, samples, sparsity: float, layers_count=None):
     for li, layer in enumerate(layers):
         attn = FlapStats(layer.self_attn.out_proj.in_features)
         mlp = FlapStats(layer.fc2.in_features)
-        handles = [
-            layer.self_attn.out_proj.register_forward_pre_hook(
-                lambda _m, args, s=attn: s.add(args[0])),
-            layer.fc2.register_forward_pre_hook(
-                lambda _m, args, s=mlp: s.add(args[0])),
-        ]
-        outputs = layer_forward(layer, inputs, kwargs_list)
-        for handle in handles:
-            handle.remove()
+        with capture_inputs({"attn": layer.self_attn.out_proj, "mlp": layer.fc2},
+                            lambda key, value: (attn if key == "attn" else mlp).add(value)):
+            outputs = layer_forward(layer, inputs, kwargs_list)
 
         attn_feature = (attn.fluctuation.to(layer.self_attn.out_proj.weight.device) *
                         layer.self_attn.out_proj.weight.double().square().sum(0)).square()
@@ -200,7 +188,6 @@ def run_flap(model, samples, sparsity: float, layers_count=None):
 
 
 class LanguageBaseline:
-    uses_selection = False
 
     def __init__(self, method, options):
         self.method, self.cfg = method, options

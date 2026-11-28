@@ -1,11 +1,8 @@
 seed: 0
-rho: 0.05
-n_sigma: 2.0
 max_steps: 5000
-max_removed: 0.95
-stop_mode: halt
 family: mnist
 name: berman
+setting: SimpleNN · MNIST
 validation_split_seed: 12345
 fisher_n: 500
 fisher_seed: 42
@@ -20,4 +17,3 @@ methods:
     require_deletion: true
 calibration_sequences: 128
 seqlen: 2048
-selection_check: true

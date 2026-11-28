@@ -1,29 +1,39 @@
 from __future__ import annotations
 
+import functools
 import math
 import torch
+from torch.utils.checkpoint import checkpoint as recompute
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
 
+class StopForward(Exception):
+    pass
+
+
 def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_tokens=None,
-                      a_batch_size=None, b_batch_size=None, weights=None):
+                      a_batch_size=None, b_batch_size=None, weights=None, checkpoint=()):
     """Damped affine K-FAC blocks (A over inputs with a bias column, B over sampled output scores).
 
     Optional nonnegative per-example `weights` (one per input row, with B estimated on the same inputs) reweight
-    every example's contribution to both factors."""
-    statistics, handles, batch_shape, phase, scale = {}, [], None, None, None
+    every example's contribution to both factors. The `checkpoint` modules (decoder layers of a Hugging Face model) are
+    recomputed in the B backward instead of storing their activations; the factors are unchanged."""
+    statistics, handles, batch_shape, phase, scale, forwarding, seen = {}, [], None, None, None, False, set()
     if weights is not None and b_inputs is not None:
         raise ValueError("example weights need A and B estimated on the same inputs")
+    # When B sees exactly the A inputs, the B forward also collects A and the separate A pass is skipped.
+    shared = max_b_tokens is None and (b_inputs is None or (b_inputs.shape == inputs.shape and torch.equal(b_inputs, inputs)))
     b_inputs = inputs if b_inputs is None else b_inputs
     weights = torch.ones(len(inputs), device=inputs.device) if weights is None else weights
+    dtype = getattr(torch, settings.dtype)
 
     def weighted(values):
         return values * scale.reshape(-1, *([1] * (values.ndim - 1))).to(values)
     for name, module in modules.items():
         width = module.in_features + int(module.bias is not None)
-        statistics[name] = [module.weight.new_zeros((width, width), dtype=torch.float64),
-                            module.weight.new_zeros((module.out_features,) * 2, dtype=torch.float64), 0, 0]
+        statistics[name] = [module.weight.new_zeros((width, width), dtype=dtype),
+                            module.weight.new_zeros((module.out_features,) * 2, dtype=dtype), 0, 0]
 
         def accumulate(gradient, key=name):
             gradient = weighted(gradient)
@@ -34,20 +44,25 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
                     positions = torch.linspace(0, gradient.shape[1] - 1, min(quota, gradient.shape[1]),
                                                device=gradient.device).long()
                     gradient = gradient.index_select(1, positions)
-            gradient = gradient.detach().reshape(-1, gradient.shape[-1]).double()
+            gradient = gradient.detach().reshape(-1, gradient.shape[-1]).to(dtype)
             if max_b_tokens is not None:
                 gradient = gradient[:max(0, max_b_tokens - statistics[key][3])]
             statistics[key][1].addmm_(gradient.T, gradient)
             statistics[key][3] += len(gradient)
 
         def capture(_module, args, output, key=name, bias=module.bias is not None):
-            if phase == "a":
-                values = args[0].detach().double()
+            # Checkpoint recomputation reruns these hooks during backward, where `forwarding` is off.
+            if phase == "a" or (shared and forwarding):
+                values = args[0].detach().to(dtype)
                 if bias:
                     values = torch.cat((values, values.new_ones((*values.shape[:-1], 1))), -1)
                 values = weighted(values).reshape(-1, values.shape[-1])
                 statistics[key][0].addmm_(values.T, values)
                 statistics[key][2] += len(values)
+            if phase == "a":
+                seen.add(key)
+                if len(seen) == len(modules):
+                    raise StopForward
             else:
                 output.requires_grad_(True)
                 output.register_hook(lambda gradient: accumulate(gradient, key))
@@ -60,16 +75,25 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
     try:
         phase = "a"
         with torch.no_grad():
-            for x, scale in DataLoader(TensorDataset(inputs, weights.sqrt()), batch_size=a_batch_size or settings.batch):
-                model(x)
+            for x, scale in DataLoader(TensorDataset(inputs, weights.sqrt()), batch_size=a_batch_size or settings.batch) if not shared else ():
+                seen.clear()
+                try:
+                    model(x)
+                except StopForward:  # nothing after the last requested module is needed for A
+                    pass
         phase = "b"
+        for layer in checkpoint:
+            layer.forward = functools.partial(recompute, layer.forward, use_reentrant=False)
         with torch.enable_grad():
-            for x, scale in DataLoader(TensorDataset(b_inputs, weights.sqrt()), batch_size=b_batch_size or settings.batch):
+            b_weights = weights if b_inputs is inputs else torch.ones(len(b_inputs), device=b_inputs.device)
+            for x, scale in DataLoader(TensorDataset(b_inputs, b_weights.sqrt()), batch_size=b_batch_size or settings.batch):
                 if max_b_tokens is not None and min(values[3] for values in statistics.values()) >= max_b_tokens:
                     break
                 x = x.detach().requires_grad_(x.is_floating_point())
                 batch_shape = x.shape[:2]
-                output = model(x)
+                forwarding = True
+                output = model(x, use_cache=False) if checkpoint else model(x)
+                forwarding = False
                 logits = output.logits if hasattr(output, "logits") else output
                 logits = logits[:, :-1] if settings.causal else logits
                 likelihood = settings.likelihood
@@ -89,6 +113,8 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
                 if logits.requires_grad:
                     logits.backward(gradient)
     finally:
+        for layer in checkpoint:
+            vars(layer).pop("forward", None)
         for handle in handles:
             handle.remove()
         for parameter, flag in zip(parameters, required):
@@ -116,8 +142,15 @@ def example_kl(reference, output, settings):
     return (log_p.exp() * (log_p - log_q)).sum(-1).reshape(len(output), -1).sum(1)
 
 
-def inverse(matrix):
-    return torch.cholesky_inverse(torch.linalg.cholesky(matrix))
+def inverse(matrix, keep=None):
+    """Inverse of a factor restricted to the kept coordinates, zero elsewhere: dead rows or columns cannot compensate."""
+    if keep is None or keep.all():
+        return torch.cholesky_inverse(torch.linalg.cholesky(matrix))
+    result = torch.zeros_like(matrix)
+    index = keep.nonzero().flatten()
+    if len(index):
+        result[index[:, None], index[None, :]] = torch.cholesky_inverse(torch.linalg.cholesky(matrix[index][:, index]))
+    return result
 
 
 def dot(first, second):
@@ -125,10 +158,13 @@ def dot(first, second):
 
 
 class KFAC:
-    """Block-diagonal metric: module m contributes B_m V A_m; no cross-module terms."""
-    def __init__(self, factors, *, inverses=False):
+    """Block-diagonal metric: module m contributes B_m V A_m; no cross-module terms. Inverses are restricted to the
+    rows and columns that still hold a `live` coordinate."""
+    def __init__(self, factors, *, inverses=False, live=None):
         self.factors = factors
-        self.inverses = {name: (inverse(a), inverse(b)) for name, (a, b) in factors.items()} if inverses else None
+        self.inverses = {name: (inverse(a, None if live is None else live[name].any(0)),
+                                inverse(b, None if live is None else live[name].any(1)))
+                         for name, (a, b) in factors.items()} if inverses else None
 
     def product(self, values):
         return {name: self.factors[name][1] @ value @ self.factors[name][0] for name, value in values.items()}
@@ -148,115 +184,106 @@ class KFAC:
         return {name: self.inverses[name][1] @ value @ self.inverses[name][0] for name, value in values.items()}
 
 
-class RowsFisher:
-    """Exact model Fisher on the coefficient matrices, from square-root rows held in memory (small models only)."""
-    def __init__(self, rows, slices, dtype):
-        self.rows, self.slices = rows.to(dtype), slices
-        self.diagonals = self.rows.square().sum(0)
-
-    def flat(self, values):
-        result = self.rows.new_zeros(self.rows.shape[1])
-        for name, value in values.items():
-            start, stop, _ = self.slices[name]
-            result[start:stop] = value.flatten()
-        return result
-
-    def unflat(self, flat, names):
-        return {name: flat[self.slices[name][0]:self.slices[name][1]].view(self.slices[name][2]) for name in names}
-
-    def product(self, values):
-        return self.unflat(self.rows.T @ (self.rows @ self.flat(values)), values)
-
-    def diagonal(self, name):
-        return self.unflat(self.diagonals, [name])[name]
-
-    def precondition(self, values):
-        return {name: value / self.diagonal(name).clamp_min(torch.finfo(value.dtype).tiny)
-                for name, value in values.items()}
-
-
-class Scaled:
-    """Standardised coordinates s*V with s = sqrt(diag F), as unit-norm columns in L0 regression."""
-    def __init__(self, metric, names):
-        self.metric = metric
-        self.scales = {}
-        for name in names:
-            diagonal = metric.diagonal(name)
-            self.scales[name] = torch.where(diagonal > 0, diagonal.clamp_min(0).sqrt(), torch.ones_like(diagonal))
-
-    def product(self, values):
-        result = self.metric.product({name: value / self.scales[name] for name, value in values.items()})
-        return {name: value / self.scales[name] for name, value in result.items()}
-
-    def diagonal(self, name):
-        return self.metric.diagonal(name) / self.scales[name].square()
-
-    def precondition(self, values):
-        result = self.metric.precondition({name: value * self.scales[name] for name, value in values.items()})
-        return {name: value * self.scales[name] for name, value in result.items()}
-
-
-def lipschitz(metric, shapes, iterations=12):
-    """Power-iteration estimate of the largest metric eigenvalue, never below the largest diagonal."""
-    vector = {name: value.new_ones(value.shape) for name, value in shapes.items()}
-    rayleigh = 0.
-    for _ in range(iterations):
-        norm = math.sqrt(max(dot(vector, vector), torch.finfo(torch.float64).tiny))
-        vector = {name: value / norm for name, value in vector.items()}
-        product = metric.product(vector)
-        rayleigh, vector = dot(vector, product), product
-    diagonal = max(float(metric.diagonal(name).max()) for name in shapes)
-    return max(1.01 * rayleigh, diagonal, torch.finfo(torch.float64).tiny)
-
-
-@torch.no_grad()
-def masked_cg(metric, reference, start, free, *, rtol, iterations, strict):
-    """Minimise 0.5 (V-W)' F (V-W) over the free coordinates; the rest stay at `start`.
-
-    Residuals are relative to the gradient at W on the free coordinates, the scale of the fixed deletions."""
+def conjugate_gradient(metric, rhs, free, *, tolerance, iterations, patience=None, damage=None, drop=0.):
+    """Preconditioned CG for F_FF x = rhs_F from x = 0 until the residual norm reaches `tolerance`; with `patience`,
+    also stop once that many iterations pass without a 1% improvement. With the starting `damage`, also stop once an
+    iteration lowers the quadratic by less than `drop` times its current value (each step lowers it by alpha r'z / 2).
+    Returns x, iterations, whether the curvature stayed positive and whether the damage criterion was met."""
     def masked(values):
         return {name: tensor.masked_fill(~free[name], 0.) for name, tensor in values.items()}
 
     def residual():
-        return masked({name: -tensor for name, tensor in
-                       metric.product({name: value[name] - reference[name] for name in value}).items()})
+        return masked({name: rhs[name] - product for name, product in metric.product(x).items()})
 
-    value = {name: torch.where(free[name], reference[name], tensor) for name, tensor in start.items()}
-    current = residual()
-    initial = math.sqrt(dot(current, current))
-    value = {name: tensor.clone() for name, tensor in start.items()}
-    current = residual()
-    count = 0
-    if initial > 0:
-        z = masked(metric.precondition(current))
-        direction, rz = z, dot(current, z)
-        for count in range(1, iterations + 1):
-            product = masked(metric.product(direction))
-            curvature = dot(direction, product)
-            if not math.isfinite(curvature) or curvature <= 0:
-                if strict:
-                    raise RuntimeError("masked CG encountered nonpositive curvature")
+    x = {name: torch.zeros_like(tensor) for name, tensor in rhs.items()}
+    current, count, best, waited, change = masked(rhs), 0, math.inf, 0, 0.
+    if math.sqrt(dot(current, current)) <= tolerance:
+        return x, count, True, True
+    z = masked(metric.precondition(current))
+    direction, rz = z, dot(current, z)
+    for count in range(1, iterations + 1):
+        product = masked(metric.product(direction))
+        curvature = dot(direction, product)
+        if not math.isfinite(curvature) or curvature <= 0:
+            return x, count, False, False
+        alpha = rz / curvature
+        for name in x:
+            x[name].add_(direction[name], alpha=alpha)
+            current[name].sub_(product[name], alpha=alpha)
+        if damage is not None:
+            change -= .5 * alpha * rz
+            if .5 * alpha * rz <= drop * (damage + change):
+                return x, count, True, True
+        norm = math.sqrt(dot(current, current))
+        if norm <= tolerance:
+            current = residual()  # A fresh residual guards against recursive drift.
+            if math.sqrt(dot(current, current)) <= tolerance:
                 break
-            alpha = rz / curvature
-            for name in value:
-                value[name].add_(direction[name], alpha=alpha)
-                current[name].sub_(product[name], alpha=alpha)
-            if math.sqrt(dot(current, current)) <= rtol * initial:
-                current = residual()  # A fresh residual guards against recursive drift.
-                if math.sqrt(dot(current, current)) <= rtol * initial:
-                    break
-                z = masked(metric.precondition(current))
-                direction, rz = z, dot(current, z)
-                continue
             z = masked(metric.precondition(current))
-            next_rz = dot(current, z)
-            direction = {name: z[name] + (next_rz / rz) * direction[name] for name in z}
-            rz = next_rz
-        current = residual()
+            direction, rz = z, dot(current, z)
+            continue
+        best, waited = (norm, 0) if norm < .99 * best else (best, waited + 1)
+        if patience is not None and waited >= patience:
+            break
+        z = masked(metric.precondition(current))
+        next_rz = dot(current, z)
+        direction = {name: z[name] + (next_rz / rz) * direction[name] for name in z}
+        rz = next_rz
+    return x, count, True, False
+
+
+@torch.no_grad()
+def masked_cg(metric, reference, start, free, *, rtol, iterations, strict, stop="residual"):
+    """Minimise 0.5 (V-W)' F (V-W) over the free coordinates; the rest stay at `start`.
+
+    `stop=residual` ends when the residual falls to `rtol` times the gradient at W on the free coordinates (the
+    scale of the fixed deletions); `stop=damage` ends when an iteration lowers that quadratic, the predicted damage,
+    by less than `rtol` times its value. In float64 this is one CG solve. Below it, CG stalls above tight tolerances
+    once a module is heavily pruned, so the solve is refined: float64 residuals, corrections in the factors' precision."""
+    def masked(values):
+        return {name: tensor.masked_fill(~free[name], 0.) for name, tensor in values.items()}
+
+    working = next(iter(metric.factors.values()))[0].dtype
+    exact = metric if working == torch.float64 else KFAC({name: (a.double(), b.double()) for name, (a, b) in metric.factors.items()})
+    reference64 = {name: tensor.double() for name, tensor in reference.items()}
+
+    def state(value):
+        delta = {name: value[name] - reference64[name] for name in value}
+        product = exact.product(delta)
+        return masked({name: -tensor for name, tensor in product.items()}), .5 * dot(delta, product)
+
+    current, _ = state({name: torch.where(free[name], reference[name], tensor).double() for name, tensor in start.items()})
+    initial = math.sqrt(dot(current, current))
+    value = {name: tensor.double() for name, tensor in start.items()}
+    refining, count, positive, converged, previous = working != torch.float64, 0, True, initial == 0, None
+    while not converged and count < iterations and positive:
+        current, now = state(value)
+        norm = math.sqrt(dot(current, current))
+        converged = (norm <= rtol * initial if stop == "residual" else
+                     previous is not None and previous - now <= rtol * now)
+        if converged:
+            break
+        previous = now
+        step, used, positive, settled = conjugate_gradient(
+            metric, {name: tensor.to(working) for name, tensor in current.items()}, free,
+            tolerance=0. if stop == "damage" else max(rtol * initial, 1e-3 * norm) if refining else rtol * initial,
+            iterations=iterations - count, patience=50 if refining else None,
+            damage=now if stop == "damage" else None, drop=rtol)
+        count += max(used, 1)
+        for name in value:
+            value[name] += step[name].double()
+        if not refining:
+            converged = settled
+            break
+    if not positive and strict:
+        raise RuntimeError("masked CG encountered nonpositive curvature")
+    current, _ = state(value)
     relative = math.sqrt(dot(current, current)) / initial if initial > 0 else 0.
-    if strict and relative > rtol:
-        raise RuntimeError(f"masked CG did not converge in {iterations} iterations; relative residual={relative:g}")
-    return value, {"iterations": count, "relative_residual": relative}
+    if stop == "residual":
+        converged = relative <= rtol
+    if strict and not converged:
+        raise RuntimeError(f"masked CG ({stop}) did not converge in {iterations} iterations; relative residual={relative:g}")
+    return {name: tensor.to(start[name].dtype) for name, tensor in value.items()}, {"iterations": count, "relative_residual": relative}
 
 
 def damage(metric, reference, value):

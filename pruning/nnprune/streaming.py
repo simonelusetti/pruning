@@ -25,15 +25,18 @@ class Store:
         return key in self.items
 
 
-def kth(chunks, rank, *, device="cpu", chunk_size=8_000_000):
+def kth(chunks, rank, *, chunk_size=8_000_000):
     """Smallest threshold whose weighted count of finite values reaches `rank`.
 
     `chunks()` yields (values, weights or None) pairs and is called once per radix pass, so the scores can
-    live on disk. Float64 bits become order-preserving unsigned keys: positives flip the sign bit, negatives flip all."""
-    prefix, sign = 0, -(1 << 63)
+    live on disk; the histogram lives on the device of the first chunk. Float64 bits become order-preserving
+    unsigned keys: positives flip the sign bit, negatives flip all."""
+    prefix, sign, device = 0, -(1 << 63), None
     for shift in range(56, -1, -8):
-        histogram = torch.zeros(256, dtype=torch.float64, device=device)
+        histogram = None
         for values, weights in chunks():
+            device = device or values.device
+            histogram = torch.zeros(256, dtype=torch.float64, device=device) if histogram is None else histogram
             values = values.flatten()
             weights = torch.ones_like(values, dtype=torch.float64) if weights is None else weights.flatten()
             for value, weight in zip(values.split(chunk_size), weights.split(chunk_size)):
@@ -44,7 +47,7 @@ def kth(chunks, rank, *, device="cpu", chunk_size=8_000_000):
                     eligible &= ((keys >> (shift + 8)) & ((1 << (56 - shift)) - 1)) == (prefix >> (shift + 8))
                 histogram += torch.bincount((keys[eligible] >> shift) & 255,
                                             weights=weight.to(device=device, dtype=torch.float64)[eligible], minlength=256)
-        cumulative = histogram.cumsum(0)
+        cumulative = (histogram if histogram is not None else torch.zeros(256, dtype=torch.float64)).cumsum(0)
         if rank > float(cumulative[-1]):
             raise ValueError("Requested removal exceeds the eligible candidates")
         bucket = int(torch.searchsorted(cumulative, cumulative.new_tensor(rank)))

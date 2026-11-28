@@ -1,0 +1,5 @@
+defaults:
+- default
+- _self_
+mode: target
+target: 0.5

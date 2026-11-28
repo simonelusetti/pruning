@@ -4,5 +4,4 @@ defaults:
 dataset: c4
 calibration_sequences: 128
 b_sequences: 128
-refresh: fixed
 evaluation_batch_size: 1

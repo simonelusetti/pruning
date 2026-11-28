@@ -1,9 +1,6 @@
-selection_check: ${benchmark.selection_check}
+validation: ${oc.select:benchmark.validation,true}
 candidate_selection: loss
-rho: ${benchmark.rho}
-n_sigma: ${benchmark.n_sigma}
-max_steps: ${benchmark.max_steps}
-max_removed: ${benchmark.max_removed}
-stop_mode: ${benchmark.stop_mode}
+rho: ${oc.select:benchmark.rho,0.05}
+n_sigma: 2.0
 save_model: false
 reporting_every: ${oc.select:benchmark.reporting_every,1}

@@ -15,35 +15,39 @@ if __package__ in (None, ""):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Refresh a benchmark's comparison plot from saved Forge results.")
-    parser.add_argument("benchmark", nargs="?")
+    parser = argparse.ArgumentParser(description="Refresh setting comparison plots from saved Forge results.")
+    parser.add_argument("setting", nargs="?", help="A setting directory name (outputs/plots/<setting>); default: every setting")
     parser.add_argument("--run", type=Path, help="Completed Forge run directory; defaults to FORGE_RUN_PATH")
     parser.add_argument("--store", type=Path)
-    parser.add_argument("--output", type=Path)
     parser.add_argument("--include-running", action="store_true")
     args = parser.parse_args()
     if os.environ.get("FORGE_STATUS") == "failed":
         return
+    from pruning.plots import load_runs, plot, setting_of, settings
     trigger = args.run or (Path(os.environ["FORGE_RUN_PATH"]) if "FORGE_RUN_PATH" in os.environ else None)
-    benchmark = args.benchmark
     if trigger is not None:
         trigger = trigger.resolve()
         if json.loads((trigger / "result.json").read_text()).get("status") != "complete" and not args.include_running:
             print(f"Plot unchanged: {trigger} is not complete")
             return
-        benchmark = OmegaConf.load(trigger.parent / "config.yaml").benchmark.name
         args.store = args.store or trigger.parents[2]
-    if benchmark is None:
-        parser.error("supply a benchmark name or a Forge run")
     store = (args.store or ROOT / "outputs").resolve()
-    output = (args.output or store / "plots" / benchmark / "comparison.png").resolve()
-    output.parent.mkdir(parents=True, exist_ok=True)
-    from pruning.plots import load_runs, plot
-    # Lock before loading so concurrent completion hooks cannot publish an older snapshot last.
-    with output.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not plot(load_runs(store, benchmark, include_running=args.include_running), output, benchmark):
-            print(f"Plot unchanged: no saved {benchmark} runs with a pruning curve")
+    if trigger is not None:
+        wanted = dict([setting_of(OmegaConf.load(trigger.parent / "config.yaml"))])
+    else:
+        wanted = settings(store)
+        if args.setting is not None:
+            if args.setting not in wanted:
+                parser.error(f"unknown setting {args.setting}; known: {', '.join(sorted(wanted))}")
+            wanted = {args.setting: wanted[args.setting]}
+    for setting, title in sorted(wanted.items()):
+        output = store / "plots" / setting / "comparison.png"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        # Lock before loading so concurrent completion hooks cannot publish an older snapshot last.
+        with output.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not plot(load_runs(store, setting, include_running=args.include_running), output, title):
+                print(f"Plot unchanged: no saved {setting} runs with a pruning curve")
 
 
 if __name__ == "__main__":

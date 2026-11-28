@@ -1,20 +1,50 @@
 # Baselines
 
-All baseline experiments enter through `train.py` and Forge. `berman.py`, `language.py`, and `modadd.py` provide algorithms to the shared execution loop. `sparsegpt.py` is the matrix reconstruction primitive.
+All baseline experiments enter through `train.py` and Forge. `schedule=target schedule.target=0.5` requests one target; `schedule=progressive schedule.step_size=0.05` requests iterative pruning. `validation=true|false` controls validation independently. `protocol=paper` selects the authors' native evaluation and defaults validation off; it no longer hides a target sweep. Internal comparison algorithms live in `berman.py` and `language.py`; `sparsegpt.py` is the matrix reconstruction primitive.
+
+```bash
+forge run benchmark=opt branch=native_sparsegpt protocol=paper runtime.device=cuda:0
+forge run benchmark=opt_slicegpt branch=native_slicegpt protocol=paper runtime.device=cuda:0
+forge run benchmark=berman branch=native_berman protocol=paper runtime.device=cuda:0
+forge run benchmark=llama_wanda branch=native_wanda protocol=paper runtime.device=cuda:0
+forge run benchmark=llama_flap branch=native_flap protocol=paper runtime.device=cuda:0
+forge run benchmark=llama_llm_pruner branch=native_llm_pruner protocol=paper runtime.device=cuda:0
+```
+
+Paper runs use the same schedule configuration and Recorder lifecycle as comparison runs, while retaining native metrics instead of our loss-window evaluation. Their `result.json` records the command, source revision, package versions, schedule and native metrics; output stays under `native/`. They do not enter controlled-comparison plots. `protocol.seed` overrides the native seed. `schedule.target` replaces `protocol.targets`; each independent target is a separate experiment. Berman's `branch.options.scheme` replaces `protocol.schemes`. Historical results retain their original configs.
 
 A baseline is a published method together with the model and data it was published on. Each paper's benchmark reproduces its model, calibration data, and evaluation; our methods and the authors' own program (`native_*` branches) both run on it:
 
 | Paper | Model, calibration, evaluation | Native `branch=` | `benchmark=` |
 | --- | --- | --- | --- |
-| SparseGPT | OPT-125M; C4 128×2048 | none: our `sparsegpt` re-implementation is the baseline | `opt` |
+| SparseGPT | OPT-125M; C4 128×2048; native WikiText2, PTB and C4 validation evaluation | `native_sparsegpt` | `opt` |
 | Wanda | LLaMA-7B; C4 128×2048; WikiText2 test, 2048-token windows | `native_wanda` | `llama_wanda` |
 | FLAP | LLaMA-7B; WikiText2 1024×128; WikiText2 test, 128-token windows | `native_flap` | `llama_flap` |
-| Berman Fisher distance | SimpleNN; MNIST | `berman_one_shot`, `berman_iterative`, `berman_global`, `berman_exact` | `berman` |
-| SliceGPT | OPT-125M; WikiText2 128×2048; WikiText2 test, 2048-token windows | `native_slicegpt` | `opt_slicegpt` |
-| LLM-Pruner | LLaMA-7B; BookCorpus 10×64; WikiText2 test, 128-token windows; block-wise Taylor on layers 4–29 | `native_llm_pruner` | `llama_llm_pruner` |
+| Berman Fisher distance | SimpleNN; MNIST; complete 10,000-example test split | `native_berman` (paper mode); `berman_*` are internal comparison implementations | `berman` |
+| SliceGPT | OPT-125M; WikiText2 1024×2048 (paper Table 1); WikiText2 test, 2048-token windows | `native_slicegpt` | `opt_slicegpt` |
+| LLM-Pruner | LLaMA-7B; BookCorpus 10×64; WikiText2 and PTB test, 128-token windows; block-wise Taylor on layers 4–29 | `native_llm_pruner` | `llama_llm_pruner` |
 | Kwon et al. 2022 | Fine-tuned BERT-base / DistilBERT; GLUE and SQuAD | not available: the authors' fine-tuned checkpoints (Google Drive) return 404 | — |
 
-SparseGPT, Wanda, FLAP, SliceGPT, LLM-Pruner, and Kwon et al. are the stronger baselines listed in the supervisor's archived draft (`sources/original code/paper/main.tex`, outlook item 3); its shared short fine-tuning budget is not implemented. The LLaMA papers' `decapoda-research/llama-7b-hf` checkpoint has been removed from Hugging Face. All LLaMA presets use `huggyllama/llama-7b`, a mirror of the same LLaMA-7B weights; `specs.py` and the benchmark configs record the paper checkpoint as `paper_model`. Each matched benchmark selects its paper's sampling preset (`wanda`, `flap`, `slicegpt`, `llm_pruner`), so their contexts, calibration sets, and full WikiText2 test windows follow the native evaluation. Our held-out loss is the mean of equal-length window losses; its exponential is the perplexity the native programs print. Our runs additionally need a validation split for the stop rule; `llama_llm_pruner` uses WikiText2 validation windows because BookCorpus has no held-out split. BookCorpus calibration reads the same archive as the hub loading script, which `datasets` 4 no longer executes. Native outputs are scored in the benchmark's dtype, like every other method.
+Baseline presets default to target mode: 50% for SparseGPT, Wanda and Berman; 20% for FLAP; 25% for SliceGPT and LLM-Pruner. Native targets retain the authors' argument units: LLM-Pruner's 25% group-pruning argument removes about 20% of model parameters, and SliceGPT's argument is the sliced embedding fraction. These are not interchangeable with measured model-wide parameter removal.
+
+Native Berman defaults to `branch.options.scheme=f_dist_iterative`. Select `magnitude`, `fim`, `f_dist_one_shot`, `f_dist_iterative`, `f_dist_global`, or `f_dist` explicitly. It uses K=3, a 500-example Fisher subset seeded with 42, the official SimpleNN checkpoint, and the complete 10,000-example MNIST test split. Its native metrics are accuracy, precision, F1 and MCC. It needs `torchvision==0.23.0` and `nngeometry==0.4.0` in the project environment, plus the checkpoint and MNIST inputs described in the root README.
+
+```bash
+# One native Berman target, with no intermediate pruning points.
+forge run benchmark=berman branch=native_berman protocol=paper schedule=target schedule.target=0.5 runtime.device=cpu
+# The published native iterative sweep, including the 100% endpoint.
+forge run benchmark=berman branch=native_berman protocol=paper schedule=progressive schedule.step_size=0.1 schedule.target=1 runtime.device=cpu
+# Independent points from SliceGPT Table 1; each starts from dense.
+for target in 0 0.1 0.2 0.25 0.3; do
+  forge run benchmark=opt_slicegpt branch=native_slicegpt protocol=paper schedule.target=$target runtime.device=cuda:0
+done
+```
+
+Native language launchers require target mode because they cannot resume arbitrary pruned checkpoints. They reject progressive mode rather than silently doing an independent dense-model sweep. Use the internal implementations for progressive comparisons. Native Berman exposes its own progressive sweep through the shared schedule. Native paper metrics do not provide per-example validation losses, so `validation=true` requires `protocol=default` with a supported native language branch.
+
+These are the published pruning-only settings; LLM-Pruner's LoRA recovery and the papers' zero-shot task suites are not run. LLM-Pruner uses the CPU for importance estimation and CUDA for its native evaluation, following its example command. The LLaMA presets use `huggyllama/llama-7b`, a mirror of the original `decapoda-research/llama-7b-hf` checkpoint; both identifiers are recorded. SparseGPT uses the authors' dtype from `torch_dtype=auto`, Wanda/FLAP use their native float16 loading, and SliceGPT uses its native float16 model with float64 PCA. SliceGPT's 128-sample setup is also published (Appendix Table 4), but the maintained preset now targets the main table's 1024 samples. CUDA memory availability changes scheduling, not the model or calibration budget; allow at least 20 GiB free for the 7B runs.
+
+In controlled-comparison mode, native outputs are additionally scored on our validation and reporting windows in the benchmark's dtype. The LLM-Pruner comparison uses WikiText2 validation because BookCorpus has no held-out split. This extra scoring and our loss-based stopping are project choices, separate from the paper protocol.
 
 The authors' [Wanda example](https://github.com/locuslab/wanda#usage) uses LLaMA-7B with 50% unstructured sparsity. The [FLAP example](https://github.com/CASIA-LMC-Lab/FLAP#configuration-instruction) uses LLaMA-7B with about 20% structured removal, WIFV, AL-AM, and 1,024 calibration examples. These are external methods to compare against our `classic`, `joint`, and `singular` branches. Running all methods on one identical checkpoint, data protocol, and removal budget is a separate controlled comparison from reproducing each paper's native setup. Current internal `wanda` and `flap` presets use OPT; `reference` with `score=wanda scope=global` is the notebook's global-ranking control and has a different selection rule from published row-wise Wanda.
 
@@ -33,15 +63,14 @@ The supervisor's [NNpruning notes](../../sources/NNpruning%20%E2%80%94%20working
 | `berman_magnitude` | Author-style magnitude control, all eligible parameters, independent points |
 | `berman_fim` | Author-style Fisher-diagonal-only control, independent points |
 
-Ranked baselines use no compensation or retraining. `branch.options.refresh=step` with `branch.schedule.mode=progressive` selects an iterative ranking. Biases are excluded by default; `include_bias=true` includes them for PyTorch models. Local adapter pruning scopes follow the archive. Structural cascades for local ranked/Berman reporting are evaluated on a copy and do not alter the running baseline.
+Ranked baselines use no compensation or retraining. `branch.options.refresh=step` with `schedule=progressive` selects an iterative ranking. Biases are excluded by default; `include_bias=true` includes them for PyTorch models. Progressive SparseGPT comparisons keep prior deletions fixed during compensation.
 
-Berman's path schemes use the vendored Fisher routines and the archived formulas, three quadrature points, and a 500-example training subset with seed 42 by default. The new Berman presets protect the modular-addition positional embedding, following the archived comparison. The older `branch=berman` retains its historical scope. `avg_points`, `probe_batch`, `sample_chunk`, subset size, and batching remain config settings. The coordinate-path scheme probes every active coefficient and can be expensive; the archive did not run it on modular addition. No new baseline experiment is launched merely by composing a config.
+Berman's path schemes use the vendored Fisher routines and the archived formulas, three quadrature points, and a 500-example training subset with seed 42 by default. The older `branch=berman` retains its historical scope. `avg_points`, `probe_batch`, `sample_chunk`, subset size, and batching remain config settings. The coordinate-path scheme probes every active coefficient and can be expensive. No new baseline experiment is launched merely by composing a config.
 
 ```bash
-forge run benchmark=berman branch=joint_simple runtime.device=cuda:0
 forge run benchmark=berman branch=singular runtime.device=cuda:0
-forge run benchmark=moons branch=reference
-forge run benchmark=modadd branch=berman_global
+forge run benchmark=berman branch=reference
+forge run benchmark=berman branch=berman_global
 ```
 
 For the authors' pinned programs, bootstrap their repositories:
@@ -51,6 +80,8 @@ python3 -m pruning.baselines.bootstrap
 forge run benchmark=opt_slicegpt branch=native_slicegpt runtime.device=cuda:0
 ```
 
-`specs.py` pins each program's commit, environment, dependency versions, and published model and calibration settings; a `native_*` branch refuses a benchmark that does not reproduce them. Repositories live in `outputs/vendor/native_baselines/` and environments in `outputs/envs/`: `published_llm` (Wanda, FLAP; Python 3.9, plus `safetensors` 0.3.3 so the pinned Transformers loads the mirror's safetensors weights), `slicegpt` (Python 3.11; its `pyproject.toml` pins transformers 4.41.0 and datasets 2.18.0 and requires torch ≥ 2.10, which resolved to 2.15; its script also imports `wandb`), and `llm_pruner` (unpinned upstream; Python 3.9 with torch 1.13.1, transformers 4.28.1, datasets 2.11.0, and accelerate 0.18.0, contemporary with its code). `runtime.python` overrides the interpreter. Native programs require CUDA.
+`specs.py` pins each program's commit, environment, dependency versions, and model and calibration settings; a `native_*` branch refuses a mismatched benchmark. Repositories live in `outputs/vendor/native_baselines/` and environments in `outputs/envs/`: `published_llm` (SparseGPT, Wanda, FLAP; Python 3.9, plus `safetensors` 0.3.3 so the pinned Transformers loads the mirror's safetensors weights), `slicegpt` (Python 3.11; its `pyproject.toml` pins transformers 4.41.0 and datasets 2.18.0 and requires torch ≥ 2.10, which resolved to 2.15; its script also imports `wandb`), and `llm_pruner` (unpinned upstream; Python 3.9 with torch 1.13.1, transformers 4.28.1, datasets 2.11.0, and accelerate 0.18.0, contemporary with its code). SparseGPT's compatible launcher environment uses Transformers 4.28 rather than the original repository's tested 4.21.2. Berman uses the project environment. `runtime.python` overrides the interpreter. Native language programs require CUDA; Berman also supports CPU.
 
-`native.py` makes each program a method of the shared engine. A proposal runs the program at the next target from the dense model and saves its output; [`native_eval.py`](native_eval.py) loads that output in the program's own environment and scores it on the benchmark's validation and held-out windows, so stopping, held-out loss, parameter accounting, and inference measurement follow the same protocol as our methods. Wanda and FLAP outputs are rebuilt with each saved layer's shape (FLAP saves smaller layers and compensation biases); LLM-Pruner reloads its own pickled model and SliceGPT its sliced checkpoint. The considered parameters are the nonzero coefficients inside decoder layers, norms excluded; the total counts every unique parameter, so SliceGPT's untied OPT head shows up as added parameters. Each step's console output and scores stay in the run's `native/` directory; the program's own perplexity is kept as `native_reported_ppl` for cross-checking, and the saved model is deleted after scoring. Wanda, FLAP, and LLM-Pruner load [`compat/sitecustomize.py`](compat/sitecustomize.py): current `allenai/c4` metadata makes the pinned `datasets==2.11` reject single-file loads by split count, and the shim disables only that verification. The LLaMA programs read the model from the framework's shared `outputs/cache/huggingface/hub`.
+With `protocol=default`, `native.py` makes native language programs methods of the shared engine. One proposal runs the program from the dense model at `schedule.target` and saves its output; [`native_eval.py`](native_eval.py) loads that output in the native environment and scores our validation and held-out windows. Validation, rollback, parameter accounting and inference measurement then follow the same protocol as internal methods. Wanda and FLAP outputs are rebuilt with their saved shapes and biases; LLM-Pruner reloads its pickled model and SliceGPT its sliced checkpoint. The considered parameters are nonzero decoder-layer coefficients, norms excluded; the total counts every unique parameter, so SliceGPT's untied OPT head appears as added parameters. Native output stays under `native/`; its own perplexity is kept as `native_reported_ppl`, and the saved model is deleted after scoring.
+
+Native language programs load [`compat/sitecustomize.py`](compat/sitecustomize.py). It selects the exact WikiText-2 raw parquet files, since legacy dataset libraries can silently combine Hub configurations and select WikiText-103 instead. PTB and BookCorpus loading scripts are pinned to recorded Hub revisions. For C4's explicit single-shard requests, the shim skips the metadata split-count check. Corpus contents, tokenization and sampling remain the authors' choices. Paper results record the dataset revisions and shim hash. Models use the shared `outputs/cache/huggingface/hub` cache.

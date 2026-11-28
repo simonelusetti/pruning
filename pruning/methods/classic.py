@@ -7,7 +7,8 @@ from torch.utils.data import DataLoader, TensorDataset
 from pruning.models.opt import linear_layers
 from pruning.nnprune.canonicalize.mlp import canonicalize_linear_chain
 from pruning.models.mnist import linears
-from pruning.evaluation import paired, choose_candidate
+from pruning.evaluation import rank_candidates, choose_candidate, prediction_loss
+from pruning.nnprune.hooks import capture_inputs
 
 CLASSIC_MOVES = ("unit_off", "unit_mean", "unit_merge", "head_off",
                  "head_mean", "attn_uniform", "qk_rank", "ov_rank")
@@ -36,7 +37,6 @@ def activation_samples(model, sequences, max_tokens: int, batch_size: int):
     mlp_sumsq = [None for _ in layers]
     mlp_count = [0 for _ in layers]
     quota = max(1, math.ceil(max_tokens / len(sequences)))
-    handles = []
 
     def distributed_sample(value, have):
         batch = value.shape[0] if value.ndim > 2 else 1
@@ -45,35 +45,28 @@ def activation_samples(model, sequences, max_tokens: int, batch_size: int):
         positions = torch.linspace(0, value.shape[1] - 1, take).long()
         return value[:, positions].reshape(-1, value.shape[-1])[:max_tokens - have]
 
-    for li, layer in enumerate(layers):
-        def capture_mlp(_module, args, index=li):
-            nonlocal mlp_sum, mlp_sumsq, mlp_count
-            x_all = args[0].detach().reshape(-1, args[0].shape[-1]).float().cpu()
+    def capture(key, value):
+        kind, index = key
+        if kind == "mlp":
+            x_all = value.detach().reshape(-1, value.shape[-1]).float().cpu()
             total = x_all.sum(0)
             total_sq = x_all.square().sum(0)
             mlp_sum[index] = total if mlp_sum[index] is None else mlp_sum[index] + total
             mlp_sumsq[index] = (total_sq if mlp_sumsq[index] is None
                                 else mlp_sumsq[index] + total_sq)
             mlp_count[index] += x_all.shape[0]
-            have = sum(x.shape[0] for x in mlp[index])
-            if have < max_tokens:
-                mlp[index].append(distributed_sample(args[0], have))
+        samples = (mlp if kind == "mlp" else attn)[index]
+        have = sum(x.shape[0] for x in samples)
+        if have < max_tokens:
+            samples.append(distributed_sample(value, have))
 
-        def capture_attn(_module, args, index=li):
-            have = sum(x.shape[0] for x in attn[index])
-            if have < max_tokens:
-                attn[index].append(distributed_sample(args[0], have))
-
-        handles.append(layer.fc2.register_forward_pre_hook(capture_mlp))
-        handles.append(layer.self_attn.out_proj.register_forward_pre_hook(capture_attn))
-    try:
+    modules = {(kind, index): module for index, layer in enumerate(layers)
+               for kind, module in (("mlp", layer.fc2), ("attn", layer.self_attn.out_proj))}
+    with capture_inputs(modules, capture):
         device = next(model.parameters()).device
         dataset = TensorDataset(torch.cat(sequences, 0))
         for (ids,) in DataLoader(dataset, batch_size=batch_size):
             model.model.decoder(ids.to(device), use_cache=False)
-    finally:
-        for handle in handles:
-            handle.remove()
     return [ActivationStats(
         torch.cat(mlp[i], 0), torch.cat(attn[i], 0),
         mlp_sum[i] / mlp_count[i], mlp_sumsq[i] / mlp_count[i])
@@ -133,10 +126,7 @@ class CachedCandidateLoss:
         if decoder.project_out is not None:
             hidden = decoder.project_out(hidden)
         logits = self.model.lm_head(hidden).contiguous()[:, :-1].float()
-        labels = self.ids[:, 1:]
-        return F.cross_entropy(
-            logits.reshape(-1, logits.shape[-1]), labels.reshape(-1),
-            reduction="none").reshape(self.ids.shape[0], -1).mean(1).cpu()
+        return prediction_loss(logits, self.ids[:, 1:], "categorical").cpu()
 
     @torch.inference_mode()
     def loss(self, candidate):
@@ -489,7 +479,7 @@ def unit_move(kind, layer, i, target=-1, alpha=0., c=0.):
 
 
 class OptClassic:
-    uses_selection = True
+    incremental = True
 
     def __init__(self, options, protocol):
         self.cfg, self.protocol = options, protocol
@@ -499,7 +489,9 @@ class OptClassic:
     def propose(self, problem, target, index, progress):
         cfg, model = self.cfg, problem.model
         if (self.stats is None or index % cfg.refresh_every == 0
-                or problem.cfg.sampling.refresh == "step"):
+                or problem.cfg.sampling.refresh == "estimate"):
+            if problem.cfg.sampling.refresh == "estimate":
+                problem.fisher_data(None, None)  # its statistics are a curvature estimate: draw afresh
             calibration = problem.calibration[:cfg.stats_sequences] if cfg.stats_sequences else problem.calibration
             self.stats = activation_samples(model, calibration, cfg.stats_tokens, cfg.calibration_batch_size)
             self.cache, self.dirty = None, None
@@ -525,12 +517,13 @@ class OptClassic:
                 apply_candidate(model, candidate)
                 evaluated.append((candidate, loss_cache.loss(candidate)))
                 restore_layer(layer, snapshots[candidate.layer])
-            if not evaluated:
+            selected, _ = rank_candidates(evaluated, values=lambda item: item[1],
+                                           key=lambda item: float(item[1].mean()),
+                                           tie_key=lambda item: (-item[0].savings, float(item[1].mean())),
+                                           n_sigma=self.protocol.n_sigma)
+            if selected is None:
                 return None
-            best = min(evaluated, key=lambda item: float(item[1].mean()))[1]
-            ties = [item for item in evaluated
-                    if paired(item[1], best)[0] <= self.protocol.n_sigma * paired(item[1], best)[1]]
-            chosen, _ = max(ties, key=lambda item: (item[0].savings, -float(item[1].mean())))
+            chosen, _ = selected
             apply_candidate(model, chosen)
         self.dirty = chosen.layer
         return {"kind": chosen.kind, "move": chosen.label, "layer": chosen.layer,
@@ -560,7 +553,7 @@ def fisher_weight_candidates(problem, x, per_family):
 
 
 class MnistClassic:
-    uses_selection = True
+    incremental = True
 
     def __init__(self, options, protocol):
         self.cfg, self.protocol = options, protocol

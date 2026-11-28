@@ -1,4 +1,3 @@
-# Shared by joint, joint_simple and singular; the meanings are documented in pruning/methods/kfac.py.
 scope: global
 replay: false
 unit: both
@@ -8,19 +7,30 @@ factor_backend: memory
 objective: kl
 compensation: full
 target: model
-trust: [1, 10, 100, 1000, 10000]
+# Score, select and compensate passes per schedule step; curvature re-estimated between passes or not.
+rounds: 1
+round_curvature: false
+options:
+  # Compensation solve shared by the K-FAC branches: masked CG to this relative residual.
+  cg_rtol: 1.0e-06
+  cg_max_iterations: 10000
+  # residual: stop at cg_rtol x the starting gradient; damage: stop once an iteration lowers the predicted damage
+  # by less than cg_rtol of its value.
+  cg_stop: residual
+trust:
+- 1
+- 10
+- 100
+- 1000
+- 10000
 estimation:
-  n: ${oc.select:benchmark.fisher_n,null}
+  'n': ${oc.select:benchmark.fisher_n,null}
   seed: ${oc.select:benchmark.fisher_seed,42}
   batch: 16
   likelihood: auto
   variance: 1.0
   a_damping: 0.01
   b_damping: 0.01
+  dtype: float64
   causal: ${oc.select:benchmark.causal,false}
   confidence: 0.05
-schedule:
-  mode: progressive
-  targets: null
-  spacing: 0.05
-  maximum: ${protocol.max_removed}

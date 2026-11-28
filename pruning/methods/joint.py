@@ -194,12 +194,15 @@ def solve(network, fisher, options, allowed, deletable, pool, group_pool, max_gr
 
 
 class Joint:
-    uses_selection = False
+    incremental = True
+    cleanup = True
 
     def __init__(self, problem, branch):
         validate(branch, curvatures=("fisher", "kfac"), scopes=("global",))
-        if branch.objective != "kl" or branch.factor_backend != "memory" or branch.replay:
-            raise ValueError("joint builds its own curvature: objective=kl, factor_backend=memory, replay=false")
+        if (branch.objective != "kl" or branch.factor_backend != "memory" or branch.replay or
+                branch.compensation != "full" or branch.target != "model" or branch.rounds != 1 or branch.round_curvature):
+            raise ValueError("joint builds its own curvature, compensation and moves: objective=kl, factor_backend=memory, "
+                             "replay=false, compensation=full, target=model, rounds=1, round_curvature=false")
         options = self.options = branch.options
         self.branch, self.estimation = branch, branch.estimation
         if (min(options.lambda_u, options.lambda_d, options.mu) < 0 or min(options.window, options.max_group) < 1 or

@@ -1,0 +1,5 @@
+defaults:
+- default
+- _self_
+mode: progressive
+target: 0.95

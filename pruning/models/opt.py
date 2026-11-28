@@ -3,7 +3,6 @@ import torch
 import torch.nn as nn
 import time
 from torch.utils.data import DataLoader, TensorDataset
-from omegaconf import OmegaConf
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from pruning.evaluation import language_losses
 from pruning.models.base import TorchProblem, shrink_linear, silent
@@ -113,19 +112,19 @@ def language_splits(cfg, tokenizer, max_positions):
     for context in (sampling.context, sampling.b_context, sampling.selection_context, sampling.heldout_context):
         if not 2 <= context <= max_positions:
             raise ValueError("context length is outside the model's position limits")
-    if sampling.heldout_sequences < 2 or (cfg.protocol.selection_check and sampling.selection_sequences < 2):
+    if sampling.heldout_sequences < 2 or (cfg.validation and sampling.selection_sequences < 2):
         raise ValueError("evaluation and enabled selection checks require at least two sequences")
     splits, metadata = {}, {}
     candidate_data = cfg.benchmark.get("selection_dataset", sampling.dataset)
     for name, count, context, seed, dataset, offset in (
             ("selection", sampling.candidate_sequences, sampling.selection_context,
              sampling.candidate_seed, candidate_data, cfg.benchmark.get("candidate_offset", 0)),
-            ("validation", sampling.selection_sequences if cfg.protocol.selection_check else 0,
+            ("validation", sampling.selection_sequences if cfg.validation else 0,
              sampling.selection_context, sampling.selection_seed, candidate_data,
              cfg.benchmark.get("selection_offset", sampling.candidate_sequences if cfg.branch.name == "classic" else 0)),
             ("reporting", sampling.heldout_sequences, sampling.heldout_context,
              sampling.heldout_seed, cfg.benchmark.get("reporting_dataset", sampling.dataset), 0)):
-        if name == "selection" and cfg.branch.name != "classic":
+        if name == "selection" and (cfg.branch.name != "classic" or cfg.protocol.candidate_selection != "loss"):
             count = 0
         if count and dataset.endswith("_test"):
             corpus = dataset.removesuffix("_test")
@@ -141,7 +140,7 @@ def language_splits(cfg, tokenizer, max_positions):
 
 class OptProblem(TorchProblem):
     def __init__(self, cfg, options):
-        self.cfg, self.sampling, self.options = cfg, cfg.sampling, options
+        self.cfg, self.sampling = cfg, cfg.sampling
         self.device = torch.device(cfg.runtime.device)
         if cfg.benchmark.name == "opt_cpu" and self.device.type != "cpu":
             raise ValueError("opt_cpu retains the CPU baseline protocol")
@@ -163,12 +162,8 @@ class OptProblem(TorchProblem):
         self.total = parameter_count(self.model, self.layers_count, self.accounting_names)
         self.initial_nonzero = nonzero_count(self.model, self.layers_count, self.names)
         self.splits, self.metadata = language_splits(cfg, self.tokenizer, self.model.config.max_position_embeddings)
-        sampling = self.sampling
         self.calibration = self.b_sequences = None
-        self.settings = OmegaConf.merge(OmegaConf.to_container(sampling, resolve=True),
-                                        OmegaConf.to_container(options, resolve=True))
-        self.settings.seed = cfg.benchmark.seed
-        self.settings.b_tokens = (sampling.b_tokens or sampling.b_sequences * (sampling.b_context - 1))
+        self.draws = self.estimates = 0
 
     def linear_chains(self):
         from pruning.nnprune.network import LinearChain
@@ -189,6 +184,15 @@ class OptProblem(TorchProblem):
         return [GatedGroup(*(f"model.layers.{index}.mlp.{name}" for name in ("gate_proj", "up_proj", "down_proj")))
                 for index in range(self.layers_count)]
 
+    def attention_groups(self):
+        from pruning.nnprune.canonicalize.attention import AttentionGroup
+        config, llama = self.model.config, self.model.config.model_type == "llama"
+        if getattr(config, "num_key_value_heads", config.num_attention_heads) != config.num_attention_heads:
+            raise ValueError("Attention canonicalization needs one key/value head per query head")
+        names = ("q_proj", "k_proj", "v_proj", "o_proj" if llama else "out_proj")
+        return [AttentionGroup(*(f"{layer_prefix(self.model, index)}.self_attn.{name}" for name in names),
+                               config.num_attention_heads, llama) for index in range(self.layers_count)]
+
     def affine_modules(self):
         return {f"{layer_prefix(self.model, index)}.{name}": module
                 for index, layer in enumerate(decoder_layers(self.model)[:self.layers_count])
@@ -199,8 +203,13 @@ class OptProblem(TorchProblem):
         return int(name.removeprefix(layer_prefix(self.model, 0)[:-1]).split(".")[0])
 
     def fisher_data(self, count, seed):
-        sequences = self.calibration if count is None else self.calibration[:count]
-        return torch.cat(sequences).to(self.device), None
+        """Calibration for one curvature estimate: the whole sample, redrawn per estimate with sampling.refresh=estimate
+        (the first estimate keeps the first draw). `count` and `seed` belong to supervised problems."""
+        if self.sampling.refresh == "estimate":
+            if self.estimates:
+                self.draw(self.draws)
+            self.estimates += 1
+        return torch.cat(self.calibration).to(self.device), None
 
     def remaining(self):
         if "pruned_coordinates" in self.extra:
@@ -234,15 +243,16 @@ class OptProblem(TorchProblem):
         return dict(self.metadata[split])
 
     def prepare(self, index):
-        sampling = self.sampling
-        seed = sampling.seed + index if sampling.refresh == "step" else sampling.seed
-        started = time.perf_counter()
-        redraw = self.calibration is None or sampling.refresh == "step"
-        if redraw:
-            needs_b = self.cfg.branch.get("curvature") == "kfac"
-            count = max(sampling.calibration_sequences, sampling.b_sequences) if needs_b else sampling.calibration_sequences
-            context = max(sampling.context, sampling.b_context) if needs_b else sampling.context
-            pool = calibration_tokens(self.tokenizer, sampling.dataset, count, context, seed)
-            self.calibration = [value[:, :sampling.context] for value in pool[:sampling.calibration_sequences]]
-            self.b_sequences = [value[:, :sampling.b_context] for value in pool[:sampling.b_sequences]]
-        return {"calibration_seed": seed, "calibration_sampling_seconds": time.perf_counter() - started}
+        """The first calibration draw; later draws belong to curvature estimates (see `fisher_data`)."""
+        return self.draw(0) if self.calibration is None else {}
+
+    def draw(self, index):
+        sampling, started = self.sampling, time.perf_counter()
+        needs_b = self.cfg.branch.get("curvature") == "kfac"
+        count = max(sampling.calibration_sequences, sampling.b_sequences) if needs_b else sampling.calibration_sequences
+        context = max(sampling.context, sampling.b_context) if needs_b else sampling.context
+        pool = calibration_tokens(self.tokenizer, sampling.dataset, count, context, sampling.seed + index)
+        self.calibration = [value[:, :sampling.context] for value in pool[:sampling.calibration_sequences]]
+        self.b_sequences = [value[:, :sampling.b_context] for value in pool[:sampling.b_sequences]]
+        self.draws = index + 1
+        return {"calibration_seed": sampling.seed + index, "calibration_sampling_seconds": time.perf_counter() - started}

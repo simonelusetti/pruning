@@ -1,11 +1,13 @@
 calibration_sequences: ${benchmark.calibration_sequences}
 context: ${benchmark.seqlen}
 seed: ${benchmark.seed}
-refresh: ${oc.select:branch.calibration_refresh,step}
+# fixed: every curvature estimate uses the same calibration sample; estimate: each draws a fresh one.
+refresh: fixed
 b_sequences: 128
 b_context: ${sampling.context}
 b_tokens: 0
 b_batch_size: 1
+b_checkpoint: false
 activation_batch_size: 1
 candidate_sequences: 2
 candidate_seed: 12345

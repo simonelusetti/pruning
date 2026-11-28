@@ -3,7 +3,7 @@ defaults:
 - override /sampling@_global_.sampling: slicegpt
 - _self_
 name: opt_slicegpt
-calibration_sequences: 128
+calibration_sequences: 1024
 seqlen: 2048
 reporting_dataset: wikitext2_test
 evaluation_tokens: 0

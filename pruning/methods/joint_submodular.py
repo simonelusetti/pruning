@@ -1,77 +1,63 @@
-"""Joint submodular: greedy cover over weights and the neuron copies that cleanup implies.
+"""Joint submodular: greedy cover over weights and the structures that cleanup implies.
 
-Candidates are every deletable coefficient plus, for each hidden neuron, its fan-in cut (the neuron becomes a constant
-folded downstream) and its fan-out cut. A candidate's reward is the parameters it newly covers, so the savings K are a
-coverage function, exact for neuron-level cleanup; its cost is the K-FAC damage. Each round greedily takes the lowest
-damage per newly covered parameter: neuron cuts one at a time with their exact rank-one compensation, weights in the
-order scored at the start of the round. A converged AXB solve per changed module then compensates the round exactly.
-With target=labels every cost also carries g'delta for the deletion and its compensating response."""
+Candidates are every deletable coefficient plus every removable structure (hidden neurons, attention value/output and
+query/key dimensions, whole heads), each removed by any one of its cuts. A candidate's reward is the parameters it newly
+covers, so the savings K are a coverage function, exact for cleanup; its cost is the K-FAC damage. Each pass greedily
+takes the lowest damage per newly covered parameter: structures one at a time with their exact compensation (rank-one
+per deleted row or column), weights in the order scored at the start of the pass. A converged AXB solve per changed
+module then compensates the pass exactly. With target=labels a weight's cost also carries g'delta."""
 from __future__ import annotations
 
 import math
-import time
 import torch
-from pruning.methods.kfac import Coefficients, trusted, validate
-from pruning.nnprune.kronecker import KFAC, damage, masked_cg
+from pruning.methods.kfac import Coefficients, blocks, conditioned, structure_costs, trusted, validate
+from pruning.nnprune.kronecker import KFAC, damage, inverse, masked_cg
 from pruning.nnprune.streaming import kth
 
 
-def restricted_inverse(matrix, keep):
-    result = torch.zeros_like(matrix)
-    index = keep.nonzero().flatten()
-    if len(index):
-        result[index[:, None], index[None, :]] = torch.cholesky_inverse(torch.linalg.cholesky(matrix[index][:, index]))
-    return result
-
-
-def downdate(inverse, index):
+def downdate(matrix, index):
     """Drop one coordinate from the inverse of a restricted factor (the Schur complement)."""
-    if inverse[index, index] > 0:
-        inverse -= torch.outer(inverse[:, index], inverse[index, :]) / inverse[index, index]
-        inverse[index, :] = inverse[:, index] = 0
+    if matrix[index, index] > 0:
+        matrix -= torch.outer(matrix[:, index], matrix[index, :]) / matrix[index, index]
+        matrix[index, :] = matrix[:, index] = 0
 
 
 class Module:
-    """One affine matrix during a round: working values, restricted factor inverses and what is still uncovered."""
-    def __init__(self, co, name, factors, axes):
+    """One affine matrix during a pass: working values, restricted factor inverses and what is still uncovered. Row
+    cuts take the first `fan` columns; the rest of the row (the bias, under affine) stays free to compensate."""
+    def __init__(self, co, name, factors, fan, columns):
+        compensate = co.branch.compensation == "full"
         self.reference = co.value(name)
         self.value = self.reference.clone()
         self.a, self.b = factors
         self.fixed = ~co.live(name)
         self.free = ~self.fixed
-        self.p = restricted_inverse(self.b, self.free.any(1))
-        self.q = restricted_inverse(self.a, self.free.any(0))
+        self.p = inverse(self.b, self.free.any(1))
+        self.q = inverse(self.a, self.free.any(0))
         live = co.problem.extra["live"][name].to(self.value.device)
         self.open = co.initial[name].to(self.value.device) & live
         if name in co.protected:
             self.open[:, -1] = False
         self.row_open, self.col_open = self.open.sum(1), self.open.sum(0)
         self.deleted = torch.zeros_like(self.free)
-        self.fan = co.modules[name].in_features
-        self.wa = self.value[:, :self.fan] @ self.a[:self.fan, :self.fan] if 0 in axes else None
-        self.bw = self.b @ self.value if 1 in axes else None
+        self.fan = fan or co.modules[name].in_features
+        self.moments = (conditioned(self.a, self.fan) if compensate else self.a[:self.fan, :self.fan]) if fan else None
+        self.wa = self.value[:, :self.fan] @ self.moments if fan else None
+        self.bw = self.b @ self.value if columns else None
         self.g = co.linear.get(name)
-        self.pg = self.p @ self.g if self.g is not None and 0 in axes else None
-        self.gq = self.g @ self.q if self.g is not None and 1 in axes else None
 
     def update(self, x, y):
         self.value += torch.outer(x, y)
         if self.wa is not None:
-            self.wa += torch.outer(x, y[:self.fan] @ self.a[:self.fan, :self.fan])
+            self.wa += torch.outer(x, y[:self.fan] @ self.moments)
         if self.bw is not None:
             self.bw += torch.outer(self.b @ x, y)
 
     def drop_row(self, index):
-        if self.pg is not None and self.p[index, index] > 0:
-            self.pg -= torch.outer(self.p[:, index], self.pg[index]) / self.p[index, index]
-            self.pg[index] = 0
         downdate(self.p, index)
         self.free[index] = False
 
     def drop_col(self, index):
-        if self.gq is not None and self.q[index, index] > 0:
-            self.gq -= torch.outer(self.gq[:, index], self.q[index]) / self.q[index, index]
-            self.gq[:, index] = 0
         downdate(self.q, index)
         self.free[:, index] = False
 
@@ -89,7 +75,7 @@ class Module:
         self.row_open -= newly.long()
         return int(newly.sum())
 
-    def zero(self, rows, cols, chunk=50_000):
+    def zero(self, rows, cols, elements=1 << 26):
         """Delete single weights (no compensation until the round's solve); returns how many were newly covered."""
         eligible = self.free[rows, cols] & self.open[rows, cols]
         rows, cols = rows[eligible], cols[eligible]
@@ -97,11 +83,13 @@ class Module:
         self.value[rows, cols] = 0
         self.deleted[rows, cols] = True
         self.free[rows, cols] = False
+        # Each deleted weight gathers one factor row, so chunks are sized by elements to bound the transient memory.
+        chunk = max(1, elements // max(self.a.shape[0], self.b.shape[0]))
         for start in range(0, len(rows), chunk):
             r, c, v = rows[start:start + chunk], cols[start:start + chunk], values[start:start + chunk]
             if self.wa is not None:
                 inside = c < self.fan
-                self.wa.index_add_(0, r[inside], -v[inside, None] * self.a[c[inside], :self.fan])
+                self.wa.index_add_(0, r[inside], -v[inside, None] * self.moments[c[inside]])
             if self.bw is not None:
                 self.bw.index_add_(1, c, -(self.b[:, r] * v))
         newly = self.open[rows, cols].clone()
@@ -123,80 +111,79 @@ class Module:
 
 
 class JointSubmodular:
-    uses_selection = False
+    cleanup = True
 
     def __init__(self, problem, branch):
         validate(branch, curvatures=("kfac",))
-        if branch.replay or branch.factor_backend != "memory":
-            raise ValueError("joint_submodular estimates every factor once per step: replay=false, factor_backend=memory")
         self.branch, self.options = branch, branch.options
-        self.co = Coefficients(problem, branch, permanent=True)
+        self.co = Coefficients(problem, branch, cleanup=self.cleanup)
 
-    def groups(self, units):
-        """Hidden-neuron groups: (options, hidden width), each option a (module, axis, fan-in) cut."""
+    def structures(self, units):
+        """Removable structures of these units, whole heads included: coverage handles their overlap."""
         if self.branch.unit == "weight":
             return []
-        return [(options, self.co.modules[options[0][0]].out_features) for _, pair in units for options in self.co.neurons(pair)]
+        return [structure for _, pair in units for structure in self.co.structures(pair, nested=True)]
 
-    def neuron_scores(self, group, modules):
-        options, hidden = group
-        costs, size = [], 0
-        for name, axis, _ in options:
-            module = modules[name]
-            compensate = self.branch.compensation == "full"
-            if axis == 0:
-                cost = .5 * (module.value[:, :module.fan] * module.wa).sum(1) * (
-                    1 / module.p.diag() if compensate else module.b.diag())
-                if module.g is not None:
-                    cost = cost - (module.value[:, :module.fan] * (
-                        module.pg[:, :module.fan] / module.p.diag()[:, None] if compensate else module.g[:, :module.fan])).sum(1)
-                size = size + module.row_open
+    def scores(self, structure, modules):
+        """Cost per newly covered parameter of removing each unit, its cheapest cut, and that cost."""
+        compensate, costs, size = self.branch.compensation == "full", [], 0
+        for cut in structure.cuts:
+            module = modules[cut.name]
+            if cut.axis == 0:
+                weights = blocks(module.p if compensate else module.b, cut.index, invert=compensate)
+                costs.append(structure_costs(module.wa, module.value[:, :module.fan], weights, cut))
             else:
-                cost = .5 * (module.value[:, :hidden] * module.bw[:, :hidden]).sum(0) * (
-                    1 / module.q.diag()[:hidden] if compensate else module.a.diag()[:hidden])
-                if module.g is not None:
-                    cost = cost - (module.value[:, :hidden] * (
-                        module.gq[:, :hidden] / module.q.diag()[:hidden] if compensate else module.g[:, :hidden])).sum(0)
-                size = size + module.col_open[:hidden]
-            costs.append(torch.nan_to_num(cost, nan=math.inf))
-        cost, choice = torch.stack(costs).min(0)
-        ratio = torch.where((size > 0) & cost.isfinite(), cost / size.clamp_min(1), torch.inf)
-        return ratio, choice, cost
+                weights = blocks(module.q if compensate else module.a, cut.index, invert=compensate)
+                costs.append(structure_costs(module.bw, module.value, weights, cut))
+        for part in structure.parts:
+            module = modules[part.name]
+            size = size + (module.row_open if part.axis == 0 else module.col_open)[part.index.to(module.value.device)].sum(1)
+        cost, choice = torch.stack([torch.nan_to_num(cost, nan=math.inf) for cost in costs]).min(0)
+        return torch.where((size > 0) & cost.isfinite(), cost / size.clamp_min(1), torch.inf), choice, cost
 
-    def cut(self, group, index, option, modules):
-        """Apply one neuron cut with its exact rank-one compensation; returns the parameters newly covered."""
-        options, _ = group
-        name, axis, fan = options[option]
-        module = modules[name]
+    def cut(self, structure, unit, option, modules):
+        """Remove one unit through one cut, with exact compensation (a rank-one update per deleted row or column, the
+        inverse downdated in between); returns the parameters newly covered."""
+        cut = structure.cuts[option]
+        module = modules[cut.name]
         compensate = self.branch.compensation == "full"
-        if axis == 0:
-            row = module.value[index].clone()
-            row[fan:] = 0
-            unit = torch.zeros_like(module.p[:, index])
-            unit[index] = 1
-            module.update(-(module.p[:, index] / module.p[index, index] if compensate else unit), row)
-            module.deleted[index, :fan] = True
-        else:
-            column = module.value[:, index].clone()
-            unit = torch.zeros_like(module.q[index, :])
-            unit[index] = 1
-            module.update(-column, module.q[index, :] / module.q[index, index] if compensate else unit)
-            module.deleted[:, index] = True
+        indices = cut.index[unit].tolist()
+        for index in indices:
+            if cut.axis == 0:
+                row = module.value[index].clone()
+                row[cut.fan:] = 0
+                unit_vector = torch.zeros_like(module.p[:, index])
+                unit_vector[index] = 1
+                module.update(-(module.p[:, index] / module.p[index, index] if compensate and module.p[index, index] > 0
+                                else unit_vector), row)
+                module.deleted[index, :cut.fan] = True
+                module.drop_row(index)
+            else:
+                column = module.value[:, index].clone()
+                unit_vector = torch.zeros_like(module.q[index, :])
+                unit_vector[index] = 1
+                module.update(-column, module.q[index, :] / module.q[index, index] if compensate and module.q[index, index] > 0
+                              else unit_vector)
+                module.deleted[:, index] = True
+                module.drop_col(index)
         covered = 0
-        for other, other_axis, _ in options:
-            # The rest of the neuron is dead after the cut: cleanup removes it, so it no longer compensates either.
-            target = modules[other]
-            (target.drop_row if other_axis == 0 else target.drop_col)(index)
-            covered += (target.cover_row if other_axis == 0 else target.cover_col)(index)
+        for part in structure.parts:
+            # The rest of the unit is dead after the cut: cleanup removes it, so it no longer compensates either.
+            target = modules[part.name]
+            for index in part.index[unit].tolist():
+                (target.drop_row if part.axis == 0 else target.drop_col)(index)
+                covered += (target.cover_row if part.axis == 0 else target.cover_col)(index)
+        if cut.axis == 0:
+            module.free[indices, cut.fan:] = True  # the bias of a row cut becomes the constant that cleanup folds
         return covered
 
     def select(self, units, modules, quota):
         """Greedy cover of `quota` parameters inside these units; returns the parameters covered."""
         names = [name for names, _ in units for name in names]
-        groups = self.groups(units)
-        touching = {name: [index for index, (options, _) in enumerate(groups) if name in {option[0] for option in options}]
+        groups = self.structures(units)
+        touching = {name: [index for index, group in enumerate(groups) if name in {part.name for part in group.cuts + group.parts}]
                     for name in names}
-        best = {index: self.neuron_scores(group, modules) for index, group in enumerate(groups)}
+        best = {index: self.scores(group, modules) for index, group in enumerate(groups)}
         pool = torch.empty(0)
         if self.branch.unit != "neuron":
             scores = {name: modules[name].weight_scores(self.co.candidates(name), self.branch.compensation == "full")
@@ -212,10 +199,12 @@ class JointSubmodular:
         covered, pointer, cuts = 0, 0, 0
         while covered < quota:
             group_index, neuron, ratio = None, None, math.inf
-            for index, (scores_, _, _) in best.items():
-                value, position = scores_.min(0)
-                if float(value) < ratio:
-                    group_index, neuron, ratio = index, int(position), float(value)
+            if best:
+                minima = [scores_.min(0) for scores_, _, _ in best.values()]
+                lowest = torch.stack([minimum.values for minimum in minima])
+                position = int(lowest.argmin())
+                if float(lowest[position]) < math.inf:
+                    group_index, neuron, ratio = list(best)[position], int(minima[position].indices), float(lowest[position])
             end = int(torch.searchsorted(pool, torch.tensor(ratio, dtype=pool.dtype), right=True)) if len(pool) else 0
             end = min(end, pointer + quota - covered)
             if end > pointer:
@@ -232,50 +221,43 @@ class JointSubmodular:
                 _, choice, _ = best[group_index]
                 covered += self.cut(groups[group_index], neuron, int(choice[neuron]), modules)
                 cuts += 1
-                changed = {option[0] for option in groups[group_index][0]}
+                changed = {part.name for part in groups[group_index].cuts + groups[group_index].parts}
             else:
                 break
             for index in {index for name in changed for index in touching[name]}:
-                best[index] = self.neuron_scores(groups[index], modules)
+                best[index] = self.scores(groups[index], modules)
         return covered, cuts
+
+    def prune(self, group, store, quota, history):
+        """One pass: a greedy cover of `quota` parameters over the group, then a converged solve per changed module."""
+        co = self.co
+        names = [name for names, _ in group for name in names]
+        factors = {name: store.get(name, co.problem.device) for name in names}
+        fans, columns = {}, set()
+        for structure in self.structures(group):
+            for cut in structure.cuts:
+                fans.update({cut.name: cut.fan} if cut.axis == 0 else {})
+                columns.update({cut.name} if cut.axis == 1 else set())
+        modules = {name: Module(co, name, factors[name], fans.get(name), name in columns) for name in names}
+        cuts = self.select(group, modules, quota)[1]
+        values = {}
+        for name, module in modules.items():
+            if not module.deleted.any():
+                continue
+            # Rank-one trials can revive old scattered zeros; restore every deletion before the refit.
+            reference = {name: module.reference}
+            start = {name: module.value.masked_fill(module.deleted | module.fixed, 0.)}
+            metric = KFAC({name: factors[name]}, inverses=self.branch.compensation == "full", live={name: module.free})
+            values.update(start if self.branch.compensation == "none" else
+                          masked_cg(metric, reference, start, {name: module.free}, rtol=self.options.cg_rtol,
+                                    iterations=self.options.cg_max_iterations, strict=True,
+                                        stop=self.options.cg_stop)[0])
+            history.append({"module": name, "deleted": int(module.deleted.sum()),
+                            "predicted_fisher_damage": damage(metric, reference, {name: values[name]})})
+        co.install(values)
+        return cuts
 
     @trusted
     @torch.no_grad()
     def propose(self, problem, target, index, progress):
-        co, started, history = self.co, time.perf_counter(), []
-        before, units = problem.remaining(), co.units()
-        names = [name for names, _ in units for name in names]
-        factors = co.factors(names, self.branch.estimation)
-        metric = KFAC(factors, inverses=True)
-        axes = {name: set() for name in names}
-        for options, _ in self.groups(units):
-            for name, axis, _ in options:
-                axes[name].add(axis)
-        rounds, cuts = max(1, self.options.rounds), 0
-        for round_index in range(rounds):
-            modules = {name: Module(co, name, factors[name], axes[name]) for name in names}
-            if self.branch.scope == "global":
-                remaining = co.required(target)
-                taken, count = self.select(units, modules, math.ceil(remaining / (rounds - round_index)))
-                cuts += count
-            else:
-                for unit in units:
-                    remaining = co.required(target, unit[0])
-                    taken, count = self.select([unit], modules, math.ceil(remaining / (rounds - round_index)))
-                    cuts += count
-            values = {}
-            for name, module in modules.items():
-                if not module.deleted.any():
-                    continue
-                # Rank-one trials can revive old scattered zeros; restore every deletion before the refit.
-                reference = {name: module.reference}
-                start = {name: module.value.masked_fill(module.deleted | module.fixed, 0.)}
-                values.update(start if self.branch.compensation == "none" else
-                              masked_cg(metric, reference, start, {name: module.free}, rtol=self.options.cg_rtol,
-                                        iterations=self.options.cg_max_iterations, strict=True)[0])
-                history.append({"round": round_index, "module": name, "deleted": int(module.deleted.sum()),
-                                "predicted_fisher_damage": damage(metric, reference, {name: values[name]})})
-            co.install(values)
-            progress(round_index + 1, history, 0, time.perf_counter() - started)
-        return {"layers": history, "new_removed": before - problem.remaining(), "neuron_cuts": cuts,
-                "predicted_fisher_damage": sum(row["predicted_fisher_damage"] for row in history)}
+        return self.co.step(target, self.prune, progress)

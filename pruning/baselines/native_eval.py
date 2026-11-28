@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 import torch
-import torch.nn.functional as F
+from pruning.evaluation import language_losses
 
 
 def saved_state(path):
@@ -63,17 +63,6 @@ def load(args, dtype):
     return resized_model(args.path, dtype)
 
 
-@torch.no_grad()
-def losses(model, ids, batch_size, device):
-    values = []
-    for start in range(0, len(ids), batch_size):
-        batch = ids[start:start + batch_size].to(device)
-        logits = model(batch).logits[:, :-1].float()
-        loss = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), batch[:, 1:].reshape(-1), reduction="none")
-        values.append(loss.reshape(len(batch), -1).mean(1).cpu())
-    return torch.cat(values).double().tolist()
-
-
 def counts(model):
     """Nonzero coefficients inside decoder layers (norms excluded) and in the whole model; ties counted once."""
     seen, pool, total, size, numel = set(), 0, 0, 0, 0
@@ -105,7 +94,7 @@ def main():
     for split in ("validation", "reporting"):
         if split in tokens:
             started = time.perf_counter()
-            result["losses"][split] = losses(model, tokens[split], args.batch_size, device)
+            result["losses"][split] = language_losses(model, tokens[split], args.batch_size).tolist()
             result["seconds"] = time.perf_counter() - started
     Path(args.output).write_text(json.dumps(result))
 

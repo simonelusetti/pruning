@@ -1,7 +1,26 @@
 """Pinned sources, environments, and published calibration settings of the native programs."""
 from __future__ import annotations
 
+DATA_SOURCES = {
+    "wikitext": {"repo": "Salesforce/wikitext", "revision": "b08601e04326c79dfdd32d625aee71d232d685c3"},
+    "ptb_text_only": {"repo": "ptb-text-only/ptb_text_only", "revision": "d29c6b61aa5ff8d6d0dc52b98da60237292c1fcc"},
+    "bookcorpus": {"repo": "bookcorpus/bookcorpus", "revision": "d917559bbe9cf49c638fc331c37c4bf239e3b637"},
+}
+
 SPECS = {
+    "sparsegpt": {
+        "url": "https://github.com/IST-DASLab/sparsegpt.git",
+        "commit": "147d2159dc4f3e9f73e47b32c04d7b3708f44436",
+        "paper": "SparseGPT: Massive Language Models Can Be Accurately Pruned in One-Shot",
+        "script": "opt.py",
+        "python": "outputs/envs/published_llm/bin/python",
+        "model": "facebook/opt-125m",
+        "dataset": "c4", "nsamples": 128, "seqlen": 2048,
+        "seed": 0,
+        "evaluation": {"datasets": ["wikitext2", "ptb", "c4_validation"], "context": 2048},
+        "reference": "https://github.com/IST-DASLab/sparsegpt#usage",
+        "versions": {"torch": "1.10.1", "transformers": "4.28.0", "datasets": "2.11.0"},
+    },
     "wanda": {
         "url": "https://github.com/locuslab/wanda.git",
         "commit": "8e8fc87b4a2f9955baa7e76e64d5fce7fa8724a6",
@@ -14,6 +33,9 @@ SPECS = {
         "dataset": "c4",
         "nsamples": 128,
         "seqlen": 2048,
+        "seed": 0,
+        "evaluation": {"datasets": ["wikitext2_test"], "context": 2048},
+        "reference": "https://github.com/locuslab/wanda#usage",
         "versions": {"torch": "1.10.1", "transformers": "4.28.0", "datasets": "2.11.0",
                      "accelerate": "0.18.0"},
     },
@@ -28,6 +50,9 @@ SPECS = {
         "dataset": "wikitext2",
         "nsamples": 1024,
         "seqlen": 128,
+        "seed": 0,
+        "evaluation": {"datasets": ["wikitext2_test"], "context": 128},
+        "reference": "https://github.com/CASIA-LMC-Lab/FLAP#configuration-instruction",
         "versions": {"torch": "1.10.1", "transformers": "4.28.0", "datasets": "2.11.0",
                      "accelerate": "0.18.0"},
     },
@@ -39,8 +64,11 @@ SPECS = {
         "python": "outputs/envs/slicegpt/bin/python",
         "model": "facebook/opt-125m",
         "dataset": "wikitext2",
-        "nsamples": 128,
+        "nsamples": 1024,
         "seqlen": 2048,
+        "seed": 42,
+        "evaluation": {"datasets": ["wikitext2_test"], "context": 2048},
+        "reference": "https://arxiv.org/abs/2401.15024 (Table 1)",
         "versions": {"transformers": "4.41.0", "datasets": "2.18.0"},
     },
     "llm_pruner": {
@@ -54,7 +82,25 @@ SPECS = {
         "dataset": "bookcorpus",
         "nsamples": 10,
         "seqlen": 64,
+        "seed": 42,
+        "evaluation": {"datasets": ["wikitext2_test", "ptb_test"], "context": 128},
+        "reference": "https://github.com/horseee/LLM-Pruner#1-pruning-discovery-stage--estimation-stage",
+        "recovery": "none; published pruning-only setting, without LoRA recovery",
         "versions": {"torch": "1.13.1", "transformers": "4.28.1", "datasets": "2.11.0",
                      "accelerate": "0.18.0"},
+    },
+    "berman": {
+        "progressive": True,
+        "url": "https://github.com/edhirst/Fdist_Pruning.git",
+        "commit": "8d60ea99027a284f8f02834e8d7d5c72bc278cda",
+        "paper": "Optimal Pruning for Neural Architectures using Fisher Information Distances",
+        "python": ".venv/bin/python",
+        "model": "SimpleNN (784-64-64-10)",
+        "dataset": "mnist", "nsamples": 500, "seed": 0,
+        "schemes": ["magnitude", "fim", "f_dist_one_shot", "f_dist_iterative", "f_dist_global", "f_dist"],
+        "evaluation": {"datasets": ["mnist_test"], "examples": 10000,
+                       "metrics": ["accuracy", "precision", "f1", "mcc"]},
+        "reference": "https://github.com/edhirst/Fdist_Pruning/tree/8d60ea99027a284f8f02834e8d7d5c72bc278cda/configs/nn_mnist.yaml",
+        "versions": {"torch": "2.8.0", "torchvision": "0.23.0", "nngeometry": "0.4"},
     },
 }

@@ -1,10 +1,6 @@
 seed: 0
-rho: 0.05
-n_sigma: 2.0
-max_steps: 100000
-max_removed: 0.95
-stop_mode: halt
 family: opt
+validation: false
 name: opt_cpu
 model: facebook/opt-125m
 dtype: float32
@@ -23,7 +19,6 @@ methods:
     per_family: 3
 calibration_sequences: 8
 seqlen: 512
-selection_check: false
 reporting_dataset: wikitext2_test
 evaluation_tokens: 32768
 tokenizer_fast: true

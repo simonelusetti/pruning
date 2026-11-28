@@ -2,6 +2,4 @@ defaults:
 - /settings@_here_: default
 - _self_
 name: singular
-options:
-  cg_rtol: 1.0e-06
-  cg_max_iterations: 10000
+unit: weight

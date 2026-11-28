@@ -1,8 +1,4 @@
 name: classic
-calibration_refresh: fixed
-schedule:
-  targets: null
-  mode: greedy
 options:
   weights: false
 label: classic

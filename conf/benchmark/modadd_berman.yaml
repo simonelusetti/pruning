@@ -1,5 +1,0 @@
-defaults:
-- modadd
-- _self_
-fisher_n: 500
-fisher_seed: 42

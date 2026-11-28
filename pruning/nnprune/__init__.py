@@ -1,3 +1,1 @@
-"""Boundary pruning for neural networks (port of the emergentSR geometry+boundary idea)."""
-from .core import (ACTIVE, REMOVED, STEP, Adapter, Move, PruneConfig, State,
-                   paired_stats, select_move)
+"""Shared pruning building blocks: canonical cleanup, curvature, streaming selection and tensor helpers."""

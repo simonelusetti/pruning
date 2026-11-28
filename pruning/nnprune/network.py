@@ -9,6 +9,7 @@ from torch import nn
 from torch.func import functional_call
 from torch.fx import symbolic_trace
 from .canonicalize.mlp import canonicalize_mlp_tensors
+from .tensors import unflatten
 
 
 def parameter_name(module, suffix):
@@ -119,8 +120,7 @@ class Network:
         return torch.arange(start, stop, device=self.theta.device).view_as(self.parameters[name])
 
     def unpack(self, values):
-        return {name: values[start:stop].view_as(self.parameters[name]).to(self.parameters[name])
-                for name, (start, stop) in self.offsets.items()}
+        return {name: value.to(self.parameters[name]) for name, value in unflatten(values, self.parameters).items()}
 
     @torch.no_grad()
     def canonicalize(self, parameters, masks):
@@ -154,9 +154,7 @@ class Network:
         values, live = self.theta.clone(), self.live.clone()
         values[updated] += compensation
         values[deleted], live[deleted] = 0., False
-        parameters, masks = self.unpack(values), {
-            name: live[start:stop].view_as(self.parameters[name])
-            for name, (start, stop) in self.offsets.items()}
+        parameters, masks = self.unpack(values), unflatten(live, self.parameters)
         self.canonicalize(parameters, masks)
         for name, parameter in self.parameters.items():
             parameter.copy_(parameters[name])
