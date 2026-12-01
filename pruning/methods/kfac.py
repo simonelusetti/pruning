@@ -21,7 +21,7 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 from pruning.evaluation import prediction_loss, tensor_batches
-from pruning.nnprune.kronecker import KFAC, example_kl, kronecker_factors
+from pruning.nnprune.kronecker import KFAC, damage, example_kl, kronecker_factors, masked_cg
 from pruning.nnprune.network import parameter_name
 from pruning.nnprune.canonicalize.attention import AttentionGroup, head_rows, score_dims
 from pruning.nnprune.canonicalize.gated import GatedGroup
@@ -244,12 +244,13 @@ class Coefficients:
 
     @torch.no_grad()
     def install(self, values):
-        full_values = {name: self.expand(name, value).double() for name, value in values.items()}
+        # Cleanup runs on the state device, so a large model's solved matrices need not stay on the GPU.
+        full_values = {name: self.expand(name, value).double().to(self.device) for name, value in values.items()}
         if self.cleanup:
             touched = set(full_values)
             for names in [names for names, _ in self.chains] + [group.names for group in self.gated + self.attention]:
                 if touched & set(names):
-                    full_values.update({name: full(self.modules[name]).double() for name in names if name not in full_values})
+                    full_values.update({name: full(self.modules[name]).double().to(self.device) for name in names if name not in full_values})
             self.problem.cleanup(full_values)
         for name, value in full_values.items():
             write(self.modules[name], value)
@@ -348,7 +349,7 @@ class Coefficients:
         for group in groups:
             names = [name for names, _ in group for name in names]
             for name, factors in self.factors(names, estimation).items():
-                store[name] = factors
+                store[name] = tuple(factor.to(self.device) for factor in factors)  # on the state device until used
 
     @contextlib.contextmanager
     def estimates(self, units, estimation):
@@ -403,6 +404,107 @@ class Coefficients:
                 "predicted_fisher_damage": sum(row["predicted_fisher_damage"] for row in history)}
 
     def metric(self, store, names, *, inverses):
-        return KFAC({name: store.get(name, self.problem.device) for name in names}, inverses=inverses,
-                    live={name: self.live(name) for name in names})
+        return KFAC({name: tuple(factor.to(self.problem.device) for factor in store.get(name, self.problem.device)) for name in names},
+                    inverses=inverses, live={name: self.live(name) for name in names})
+
+    def parameter_costs(self, name, metric, value=None):
+        value = self.value(name) if value is None else value
+        compensate = self.branch.compensation == "full"
+        cost = .5 * value.square() * (1 / metric.inverse_diagonal(name) if compensate else metric.diagonal(name))
+        if name in self.linear:
+            inverse_a, inverse_b = metric.inverses[name]
+            cost = cost - value * (inverse_b @ self.linear[name] @ inverse_a / metric.inverse_diagonal(name)
+                                   if compensate else self.linear[name])
+        return cost
+
+    def costs(self, unit, metric, structures):
+        """Candidate costs of one unit on its current weights: every live weight (size 1) and every unit of each of
+        `structures` (the cost of its cheapest cut over everything cleanup then frees). Without compensation a
+        deletion costs its OBD diagonal term; with target=labels a weight also costs g'delta, delta being the deletion
+        plus, under compensation, its quadratic response."""
+        compensate, chunks = self.branch.compensation == "full", []
+        if self.branch.unit != "neuron":
+            for name in unit[0]:
+                value = self.value(name)
+                cost = self.parameter_costs(name, metric, value)
+                chunks.append({"name": name, "ratio": cost.masked_fill(~(self.candidates(name) & value.ne(0)), torch.inf),
+                               "size": None})
+        for position, structure in enumerate(structures):
+            costs = []
+            for cut in structure.cuts:
+                value, (a, b), (inverse_a, inverse_b) = self.value(cut.name), metric.factors[cut.name], metric.inverses[cut.name]
+                if cut.axis == 0:
+                    rows = value[:, :cut.fan]
+                    moments = conditioned(a, cut.fan) if compensate else a[:cut.fan, :cut.fan]
+                    weights = blocks(inverse_b if compensate else b, cut.index, invert=compensate)
+                    costs.append(structure_costs(rows @ moments, rows, weights, cut))
+                else:
+                    weights = blocks(inverse_a if compensate else a, cut.index, invert=compensate)
+                    costs.append(structure_costs(b @ value, value, weights, cut))
+            size = 0
+            for part in structure.parts:
+                alive = self.open(part.name)
+                size = size + alive.sum(1 - part.axis)[part.index.to(alive.device)].sum(1)
+            cost, choice = torch.stack(costs).nan_to_num(nan=torch.inf).min(0)
+            chunks.append({"structure": position, "ratio": torch.where(size > 0, cost / size.clamp_min(1), torch.inf),
+                           "size": size.double(), "choice": choice})
+        return chunks
+
+    def open(self, name):
+        """Coordinates a deletion can still free: initially nonzero, live and nonzero now (full width)."""
+        return (self.initial[name] & self.problem.extra["live"][name]).to(self.problem.device) & full(self.modules[name]).ne(0)
+
+    def apply(self, unit, chunks, chosen, structures, metric, history):
+        """Delete the chosen candidates of one unit, give each changed module its exact compensation, install, and
+        return how many structure units were cut. The rest of a cut structure is frozen (cleanup removes it, so it
+        does not compensate); under affine a row cut keeps its bias free, the constant cleanup then folds."""
+        names = unit[0]
+        deleted = {name: torch.zeros_like(self.candidates(name)) for name in names}
+        frozen = {name: torch.zeros_like(mask) for name, mask in deleted.items()}
+        cuts, retired = 0, []
+        for chunk, picked in zip(chunks, chosen):
+            if "name" in chunk:
+                deleted[chunk["name"]] |= picked.to(deleted[chunk["name"]].device)
+                continue
+            structure = structures[chunk["structure"]]
+            cuts += int(picked.sum())
+            for part in structure.parts:
+                units = part.index[picked.cpu()].flatten()
+                retired.append((part.name, part.axis, units))
+                if part.axis == 0:
+                    frozen[part.name][units] = True
+                else:
+                    frozen[part.name][:, units] = True
+            for index, cut in enumerate(structure.cuts):
+                units = cut.index[(picked & chunk["choice"].eq(index)).cpu()].flatten()
+                if cut.axis == 0:
+                    deleted[cut.name][units, :cut.fan] = True
+                    frozen[cut.name][units, cut.fan:] = False
+                else:
+                    deleted[cut.name][:, units] = True
+        values, options = {}, self.branch.options
+        for name in names:
+            # A structural cut also constrains initially zero coefficients that compensation may have made nonzero.
+            mask = deleted[name] & self.live(name)
+            if not mask.any():
+                continue
+            reference = {name: self.value(name)}
+            solved = ({name: reference[name].masked_fill(mask, 0.)} if self.branch.compensation == "none" else
+                      masked_cg(metric, reference, {name: reference[name].masked_fill(mask, 0.)},
+                                {name: self.live(name) & ~mask & ~frozen[name]}, rtol=options.cg_rtol,
+                                iterations=options.cg_max_iterations, strict=True, stop=options.cg_stop)[0])
+            history.append({"module": name, "deleted": int(mask.sum()),
+                            "predicted_fisher_damage": damage(metric, reference, solved)})
+            values[name] = solved[name].to(self.device)
+            del reference, solved
+        self.install(values)
+        # Cleanup retires whole structures, including their initially zero coefficients.
+        for name, axis, units in retired:
+            live = self.problem.extra["live"][name]
+            units = units.to(live.device)
+            if axis == 0:
+                live[units] = False
+            else:
+                live[:, units] = False
+        return cuts
 

@@ -153,8 +153,14 @@ def inverse(matrix, keep=None):
     return result
 
 
-def dot(first, second):
-    return float(sum((first[name] * second[name]).sum(dtype=torch.float64) for name in first))
+def dot(first, second, chunk=1 << 22):
+    """Sum of elementwise products, accumulated in float64 over chunks so no full-size temporary is made."""
+    total = 0.
+    for name in first:
+        a, b = first[name].reshape(-1), second[name].reshape(-1)
+        for start in range(0, a.numel(), chunk):
+            total += float(torch.dot(a[start:start + chunk].double(), b[start:start + chunk].double()))
+    return total
 
 
 class KFAC:
@@ -190,13 +196,16 @@ def conjugate_gradient(metric, rhs, free, *, tolerance, iterations, patience=Non
     iteration lowers the quadratic by less than `drop` times its current value (each step lowers it by alpha r'z / 2).
     Returns x, iterations, whether the curvature stayed positive and whether the damage criterion was met."""
     def masked(values):
-        return {name: tensor.masked_fill(~free[name], 0.) for name, tensor in values.items()}
+        """Zero the fixed coordinates in place (every caller passes freshly made tensors)."""
+        for name, tensor in values.items():
+            tensor.masked_fill_(~free[name], 0.)
+        return values
 
     def residual():
-        return masked({name: rhs[name] - product for name, product in metric.product(x).items()})
+        return masked({name: product.neg_().add_(rhs[name]) for name, product in metric.product(x).items()})
 
     x = {name: torch.zeros_like(tensor) for name, tensor in rhs.items()}
-    current, count, best, waited, change = masked(rhs), 0, math.inf, 0, 0.
+    current, count, best, waited, change = masked({name: tensor.clone() for name, tensor in rhs.items()}), 0, math.inf, 0, 0.
     if math.sqrt(dot(current, current)) <= tolerance:
         return x, count, True, True
     z = masked(metric.precondition(current))
@@ -227,7 +236,8 @@ def conjugate_gradient(metric, rhs, free, *, tolerance, iterations, patience=Non
             break
         z = masked(metric.precondition(current))
         next_rz = dot(current, z)
-        direction = {name: z[name] + (next_rz / rz) * direction[name] for name in z}
+        for name in z:  # the previous direction is not needed again, so it is updated in place
+            direction[name].mul_(next_rz / rz).add_(z[name])
         rz = next_rz
     return x, count, True, False
 
@@ -238,47 +248,55 @@ def masked_cg(metric, reference, start, free, *, rtol, iterations, strict, stop=
 
     `stop=residual` ends when the residual falls to `rtol` times the gradient at W on the free coordinates (the
     scale of the fixed deletions); `stop=damage` ends when an iteration lowers that quadratic, the predicted damage,
-    by less than `rtol` times its value. In float64 this is one CG solve. Below it, CG stalls above tight tolerances
-    once a module is heavily pruned, so the solve is refined: float64 residuals, corrections in the factors' precision."""
-    def masked(values):
-        return {name: tensor.masked_fill(~free[name], 0.) for name, tensor in values.items()}
+    by less than `rtol` times its value. This is one CG solve in the factors' precision. Below float64, a solve that
+    stalls above its tolerance (a heavily pruned module) is then refined: float64 residuals from float64 copies of the
+    factors, made only then because they cost memory, and corrections in the factors' precision."""
+    def state(curvature, value, target):
+        delta = {name: value[name] - target[name] for name in value}
+        product = curvature.product(delta)
+        damage = .5 * dot(delta, product)
+        return {name: tensor.neg_().masked_fill_(~free[name], 0.) for name, tensor in product.items()}, damage
+
+    def norm(values):
+        return math.sqrt(dot(values, values))
 
     working = next(iter(metric.factors.values()))[0].dtype
-    exact = metric if working == torch.float64 else KFAC({name: (a.double(), b.double()) for name, (a, b) in metric.factors.items()})
-    reference64 = {name: tensor.double() for name, tensor in reference.items()}
-
-    def state(value):
-        delta = {name: value[name] - reference64[name] for name in value}
-        product = exact.product(delta)
-        return masked({name: -tensor for name, tensor in product.items()}), .5 * dot(delta, product)
-
-    current, _ = state({name: torch.where(free[name], reference[name], tensor).double() for name, tensor in start.items()})
-    initial = math.sqrt(dot(current, current))
-    value = {name: tensor.double() for name, tensor in start.items()}
-    refining, count, positive, converged, previous = working != torch.float64, 0, True, initial == 0, None
-    while not converged and count < iterations and positive:
-        current, now = state(value)
-        norm = math.sqrt(dot(current, current))
-        converged = (norm <= rtol * initial if stop == "residual" else
-                     previous is not None and previous - now <= rtol * now)
-        if converged:
-            break
-        previous = now
-        step, used, positive, settled = conjugate_gradient(
-            metric, {name: tensor.to(working) for name, tensor in current.items()}, free,
-            tolerance=0. if stop == "damage" else max(rtol * initial, 1e-3 * norm) if refining else rtol * initial,
-            iterations=iterations - count, patience=50 if refining else None,
-            damage=now if stop == "damage" else None, drop=rtol)
-        count += max(used, 1)
+    lower = working != torch.float64
+    curvature, target = metric, reference
+    initial = norm(state(curvature, {name: torch.where(free[name], reference[name], tensor) for name, tensor in start.items()}, target)[0])
+    value = {name: tensor.clone() for name, tensor in start.items()}
+    count, positive, converged = 0, True, initial == 0
+    if not converged:
+        current, now = state(curvature, value, target)
+        step, count, positive, settled = conjugate_gradient(
+            metric, current, free, tolerance=0. if stop == "damage" else rtol * initial, iterations=iterations,
+            patience=50 if lower else None, damage=now if stop == "damage" else None, drop=rtol)
         for name in value:
-            value[name] += step[name].double()
-        if not refining:
-            converged = settled
-            break
+            value[name] += step[name]
+        converged = settled if stop == "damage" else norm(state(curvature, value, target)[0]) <= rtol * initial
+    if not converged and positive and lower:
+        curvature = KFAC({name: tuple(factor.double() for factor in metric.factors[name]) for name in reference})
+        target = {name: tensor.double() for name, tensor in reference.items()}
+        initial = norm(state(curvature, {name: torch.where(free[name], reference[name], tensor).double()
+                                         for name, tensor in start.items()}, target)[0])
+        value, previous = {name: tensor.double() for name, tensor in value.items()}, None
+        while count < iterations and positive:
+            current, now = state(curvature, value, target)
+            converged = (norm(current) <= rtol * initial if stop == "residual" else
+                         previous is not None and previous - now <= rtol * now)
+            if converged:
+                break
+            previous = now
+            step, used, positive, _ = conjugate_gradient(
+                metric, {name: tensor.to(working) for name, tensor in current.items()}, free,
+                tolerance=0. if stop == "damage" else max(rtol * initial, 1e-3 * norm(current)),
+                iterations=iterations - count, patience=50, damage=now if stop == "damage" else None, drop=rtol)
+            count += max(used, 1)
+            for name in value:
+                value[name] += step[name].double()
     if not positive and strict:
         raise RuntimeError("masked CG encountered nonpositive curvature")
-    current, _ = state(value)
-    relative = math.sqrt(dot(current, current)) / initial if initial > 0 else 0.
+    relative = norm(state(curvature, value, target)[0]) / initial if initial > 0 else 0.
     if stop == "residual":
         converged = relative <= rtol
     if strict and not converged:

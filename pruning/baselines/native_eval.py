@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
@@ -96,6 +97,17 @@ def main():
             started = time.perf_counter()
             result["losses"][split] = language_losses(model, tokens[split], args.batch_size).tolist()
             result["seconds"] = time.perf_counter() - started
+    if "PRUNING_INFERENCE" in os.environ:
+        from pruning.profiling import measure_model
+        settings = json.loads(os.environ["PRUNING_INFERENCE"])
+        ids = tokens["reporting"][:settings["profiling"]["batch_size"]]
+        result["inference"] = measure_model(model, (ids,), {"use_cache": False}, device,
+                                            settings["compaction"], settings["profiling"])
+    if "PRUNING_CHECKPOINT_DIR" in os.environ:
+        from pruning.checkpoints import save_model
+        result["model_artifact"] = str(save_model(
+            model, os.environ["PRUNING_CHECKPOINT_DIR"], int(os.environ["PRUNING_CHECKPOINT_POINT"]),
+            metadata={"program": args.kind, "model": args.model, "target_sparsity": args.target}))
     Path(args.output).write_text(json.dumps(result))
 
 

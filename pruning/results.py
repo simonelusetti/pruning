@@ -3,14 +3,15 @@ from __future__ import annotations
 import math
 import time
 from contextlib import contextmanager
-import torch
+from pathlib import Path
+from pruning.checkpoints import save_model
 from pruning.baselines.result_artifacts import write_json
 
 
 class Recorder:
     def __init__(self, run, metadata):
         self.run = run
-        self.result = {"result_schema": 6, "status": "running", **metadata,
+        self.result = {"result_schema": 7, "status": "running", **metadata,
                        "curve": [], "runs": []}
         self.active = None
 
@@ -35,6 +36,8 @@ class Recorder:
             self.write()
 
     def record(self, row):
+        if "model_artifact" in row and not (self.run.path / row["model_artifact"]).is_file():
+            raise FileNotFoundError(self.run.path / row["model_artifact"])
         self.result["curve"].append(row)
         values = {key: float(value) for key, value in row.items()
                   if isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -60,5 +63,10 @@ class Recorder:
                 and math.isfinite(value)}
 
     def checkpoint(self, problem, row):
-        torch.save({"state": problem.snapshot(), "target_sparsity": row.get("target_sparsity"),
-                    "removed_percent": row["removed_percent"]}, self.run.path / "model.pt")
+        if hasattr(problem, "model"):
+            path = save_model(problem.model, self.run.path / "checkpoints", row["step"],
+                              structure=problem.extra, metadata={"point": dict(row),
+                              **{key: self.result[key] for key in ("benchmark", "method")}})
+        else:
+            path = Path(problem.state["model_artifact"])
+        row["model_artifact"] = str(path.relative_to(self.run.path))

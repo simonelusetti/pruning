@@ -115,6 +115,11 @@ def prepare_native(cfg, program):
                TRANSFORMERS_CACHE=str(MODEL_CACHE), HUGGINGFACE_HUB_CACHE=str(MODEL_CACHE),
                PRUNING_NATIVE_DATA_SOURCES=json.dumps(DATA_SOURCES),
                PYTHONPATH=os.pathsep.join([*paths, *filter(None, [os.environ.get("PYTHONPATH")])]))
+    if cfg.get("profiling", {}).get("enabled", False):
+        env["PRUNING_INFERENCE"] = json.dumps({key: OmegaConf.to_container(cfg[key], resolve=True)
+                                               for key in ("compaction", "profiling")})
+    else:
+        env.pop("PRUNING_INFERENCE", None)
     metadata = {"source_commit": head, "package_versions": versions, "version_mismatches": mismatches,
                 "paper": spec["paper"], "model": spec["model"], "paper_model": spec.get("paper_model", spec["model"]),
                 "calibration": {key: spec[key] for key in ("dataset", "nsamples", "seqlen") if key in spec}}
@@ -158,13 +163,17 @@ class NativeProblem:
         self.total = self.dense["pool_nonzero"]
         self.extra = {}
 
-    def evaluate(self, kind, path, target, output):
+    def evaluate(self, kind, path, target, output, point=0):
         command = [self.python, str(EVALUATE), "--kind", kind, "--model", SPECS[self.program]["model"],
                    "--tokens", str(self.work / "tokens.pt"), "--cache", str(MODEL_CACHE),
                    "--dtype", self.cfg.benchmark.dtype, "--output", str(output),
                    "--batch-size", str(self.cfg.sampling.evaluation_batch_size)]
         command += ["--path", str(path), "--target", str(target)] if path is not None else []
-        subprocess.run(command, cwd=self.repo, env=self.env, check=True)
+        env = self.env.copy()
+        if self.cfg.protocol.save_model:
+            env.update(PRUNING_CHECKPOINT_DIR=str(self.work.parent / "checkpoints"),
+                       PRUNING_CHECKPOINT_POINT=str(point))
+        subprocess.run(command, cwd=self.repo, env=env, check=True)
         state = json.loads(output.read_text())
         state["losses"] = {name: torch.tensor(values, dtype=torch.float64) for name, values in state["losses"].items()}
         return state
@@ -185,14 +194,8 @@ class NativeProblem:
     def model_parameters(self):
         return self.dense["model_parameters"]
 
-    def parameter_bytes(self):
-        return self.state["parameter_bytes"]
-
-    def compact(self):
-        pass
-
-    def profile(self):
-        return self.losses("reporting"), {"seconds": self.state["seconds"], "parameter_bytes": self.parameter_bytes()}
+    def inference(self):
+        return self.state.get("inference", {"status": "disabled"})
 
     def losses(self, split):
         return self.state["losses"][split]
@@ -215,7 +218,7 @@ class NativeMethod:
                                 target, problem.cfg.benchmark.seed, output)
         if run_and_tee(command, problem.repo, problem.env, step / "stdout.log"):
             raise RuntimeError(f"{problem.program} exited with an error at target {target}; see {step / 'stdout.log'}")
-        problem.state = problem.evaluate(problem.program, output, target, step / "scores.json")
+        problem.state = problem.evaluate(problem.program, output, target, step / "scores.json", index + 1)
         shutil.rmtree(output)
         reported = re.findall(REPORTED[problem.program], (step / "stdout.log").read_text(encoding="utf-8"))
         return {"native_reported_ppl": float(reported[-1])} if reported else {}
@@ -326,10 +329,16 @@ def run_paper(cfg, run):
     recorder = Recorder(run, {**metadata, "benchmark": cfg.benchmark.name, "method": program,
                              "label": f"native_{program} · paper", "device": cfg.runtime.device,
                              "schedule": OmegaConf.to_container(cfg.schedule, resolve=True), "validation": False,
-                             "protocol": {"mode": "paper", "seed": seed, "reference": spec["reference"],
+                             "compaction": OmegaConf.to_container(cfg.compaction, resolve=True),
+                             "profiling": OmegaConf.to_container(cfg.profiling, resolve=True),
+                             "protocol": {"mode": "paper", "seed": seed, "save_model": cfg.protocol.save_model,
+                                          "reference": spec["reference"],
                                           "evaluation": spec["evaluation"]}, "recovery": spec.get("recovery", "none")})
     directory = run.path / "native"
     directory.mkdir()
+    if cfg.protocol.save_model:
+        env.update(PRUNING_CHECKPOINT_DIR=str(run.path / "checkpoints"),
+                   PRUNING_CHECKPOINT_TARGET=str(cfg.schedule.target))
     with recorder.proposal(0, cfg.schedule.target) as record:
         if program == "berman":
             command, checksum = berman_command(cfg, repo, python, directory / "results")
@@ -338,6 +347,18 @@ def run_paper(cfg, run):
         else:
             command = build_command(program, python, repo, spec["model"], cfg.schedule.target, seed,
                                     directory / "model", save_model=False)
+            if "PRUNING_INFERENCE" in env:
+                from pruning.data import wikitext_test_tokens
+                tokenizer = AutoTokenizer.from_pretrained(spec["model"], cache_dir=MODEL_CACHE,
+                                                          use_fast=cfg.benchmark.get("tokenizer_fast", False))
+                context, batch = cfg.sampling.heldout_context, cfg.profiling.batch_size
+                ids = wikitext_test_tokens(tokenizer, context * batch).reshape(batch, context)
+                tokens = directory / "inference_inputs.pt"
+                torch.save(ids, tokens)
+                env.update(PRUNING_INFERENCE_INPUT=str(tokens),
+                           PRUNING_INFERENCE_OUTPUT=str(directory / "inference.json"))
+            if "PRUNING_INFERENCE" in env or cfg.protocol.save_model:
+                command = [command[0], str(Path(__file__).with_name("native_profile.py")), program, *command[1:]]
         record.update(command=command, stdout=str(directory / "stdout.log"))
         recorder.write()
         if run_and_tee(command, repo, env, directory / "stdout.log"):
@@ -348,15 +369,28 @@ def run_paper(cfg, run):
                 raise RuntimeError(f"Expected one native Berman result, found {len(files)}")
             record.update(native_result=str(files[0]), metrics=json.loads(files[0].read_text()))
             metrics = {f"auc_{key}": value for key, value in record["metrics"]["auc"].items()}
+            profile_path = directory / "reporting_inference.json"
+            profiles = json.loads(profile_path.read_text()) if profile_path.exists() else None
             for row in berman_curve(record["metrics"], json.loads((directory / "reporting_losses.json").read_text())):
+                if profiles is not None:
+                    row["inference"] = profiles[row["step"]]
+                if cfg.protocol.save_model:
+                    row["model_artifact"] = f"checkpoints/point_{row['step'] + 1:06d}.pt"
                 recorder.record(row)
         else:
             record["perplexity"] = perplexities(program, (directory / "stdout.log").read_text())
             metrics = {f"ppl_{dataset}": value for dataset, value in record["perplexity"].items()}
             text = (directory / "stdout.log").read_text()
-            recorder.record(perplexity_row(cfg.schedule.target, record["perplexity"],
-                                           total_removed(program, spec["model"], cfg.schedule.target, text)))
+            row = perplexity_row(cfg.schedule.target, record["perplexity"],
+                                 total_removed(program, spec["model"], cfg.schedule.target, text))
+            if (directory / "inference.json").exists():
+                row["inference"] = json.loads((directory / "inference.json").read_text())
+            if cfg.protocol.save_model:
+                row["model_artifact"] = "checkpoints/point_000001.pt"
+            recorder.record(row)
         run.push_log(metrics, step=0)
         record["status"] = "complete"
+    if cfg.protocol.save_model:
+        recorder.result["model_artifact"] = recorder.result["curve"][-1]["model_artifact"]
     recorder.finish("max_steps" if targets(cfg.schedule)[-1] < cfg.schedule.target else "target_reached")
     return metrics

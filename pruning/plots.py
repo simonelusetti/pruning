@@ -59,17 +59,34 @@ def load_runs(store: Path, setting: str, *, include_running=False):
             if (setting_of(run.experiment.config)[0] != setting or
                     run.status not in ({"done", "running"} if include_running else {"done"})):
                 continue
+            branch = run.experiment.config.branch
+            if branch.name == "joint_submodular" and branch.options.get("pricing") != "additive":
+                continue
             result = json.loads(artifact.read_text())
             # Runs from before method labels were recorded predate the current methods and are not drawn.
             name = re.sub(r"^(continuous|discrete)", lambda match: RENAMED[match[1]], result.get("label") or "")
             if not name or name.split(" · ")[0] in RETIRED or not result.get("curve"):
                 continue
+            if branch.name == "native":
+                schedule = result.get("schedule", {})
+                name += (f" · progressive {100 * schedule['step_size']:g}% to {100 * schedule['target']:g}%"
+                         if schedule.get("mode") == "progressive" else " · one-shot")
+            elif branch.name in {"singular", "joint_submodular"} and branch.get("rounds", 1) == 1:
+                name += " · 1 round"
+            if branch.name in OURS and run.experiment.config.benchmark.family in {"opt", "llama"}:
+                sample = run.experiment.config.sampling
+                name += f" · {sample.dataset} {sample.calibration_sequences}×{sample.context} calibration"
             if result.get("schedule", {}).get("mode", "target") == "target":
                 config = OmegaConf.to_container(run.experiment.config, resolve=True)
                 config.pop("runtime", None), config.pop("forge", None), config.get("schedule", {}).pop("target", None)
+                config.get("protocol", {}).pop("save_model", None)
                 if config.get("branch", {}).get("name") == "native":
                     config.pop("sampling", None)  # the authors' programs use their own published calibration
+                dense = next((row["inference"] for row in result["curve"] if row.get("target_sparsity") == 0
+                              and row.get("inference", {}).get("status") == "ok"), None)
                 for row in result["curve"]:
+                    if dense is not None:
+                        row = {**row, "_dense_inference": dense}
                     oneshot.setdefault(re.sub(r" · target [0-9.]+%", " · one-shot", name), []).append(
                         (run.launched_on, config, run, result, row))
             elif name not in progressive or run.launched_on > progressive[name][0].launched_on:
@@ -107,13 +124,11 @@ def model_removed(row, result):
     return row["removed_percent"] * result["parameter_denominator"] / total if total else None
 
 
-# One validated categorical hue per branch, fixed across benchmarks. The assignment maximises the smallest colour
-# difference between branches that share a benchmark; branches that never meet (singular and classic, joint
-# and SliceGPT, SparseGPT and LLM-Pruner, joint_submodular and classic) may share a hue.
-FAMILIES = {"singular": "#e87ba4", "joint_submodular": "#e34948", "joint": "#008300",
-            "classic": "#e34948",
-            "sparsegpt": "#2a78d6", "wanda": "#eb6834", "flap": "#1baf7a", "berman": "#eda100",
-            "slicegpt": "#008300", "llm_pruner": "#2a78d6", "reference": "#898781"}
+FAMILIES = ("singular", "joint_submodular", "joint", "classic", "sparsegpt", "wanda", "flap", "berman",
+            "slicegpt", "llm_pruner", "reference")
+VARIANTS = {"cold": ["#0072b2", "#6656b7", "#009aa6", "#47a5db", "#293f75", "#7a8cda", "#006b65", "#5b7790"],
+            "warm": ["#d55e00", "#b22222", "#c58d00", "#ee8646", "#86502d", "#de5a42", "#a65b00", "#bc704a"],
+            "neutral": ["#111111", "#737373", "#454545", "#999999"]}
 OURS = ("singular", "joint_submodular", "joint", "classic")
 DEFAULTS = {"singular": "global · both · affine · kfac",
             "joint_submodular": "global · both · affine · kfac",
@@ -128,35 +143,12 @@ def family(name):
 def setting(name):
     """What distinguishes a method inside its branch."""
     if name.startswith("native_"):
-        return "authors' code"
+        rest = name.partition(" · ")[2].removeprefix("paper").strip(" ·")
+        return "authors' code" + (f" · {rest}" if rest else "")
     rest = name.removeprefix(family(name)).lstrip(" ·_")
     if not rest:
         return "default" if family(name) in OURS else "re-implementation"
     return f"{rest} (default)" if DEFAULTS.get(family(name)) == rest else rest
-
-
-def oklab(rgb, inverse=False):
-    """sRGB (0-1) to OKLab, or back with inverse=True (Ottosson's matrices)."""
-    import numpy as np
-    m1 = np.array([[.4122214708, .5363325363, .0514459929], [.2119034982, .6806995451, .1073969566],
-                   [.0883024619, .2817188376, .6299787005]])
-    m2 = np.array([[.2104542553, .7936177850, -.0040720468], [1.9779984951, -2.4285922050, .4505937099],
-                   [.0259040371, .7827717662, -.8086757660]])
-    if inverse:
-        lms = np.linalg.solve(m2, rgb) ** 3
-        linear = np.linalg.solve(m1, lms)
-        return np.clip(np.where(linear > .0031308, 1.055 * np.abs(linear) ** (1 / 2.4) - .055, 12.92 * linear), 0, 1)
-    linear = np.where(rgb > .04045, ((rgb + .055) / 1.055) ** 2.4, rgb / 12.92)
-    return m2 @ np.cbrt(m1 @ linear)
-
-
-def shades(base, count):
-    """One method keeps the base hue; several get evenly spaced OKLab lightness steps, darkest first."""
-    import numpy as np
-    lab = oklab(np.array([int(base[index:index + 2], 16) / 255 for index in (1, 3, 5)]))
-    levels = [lab[0]] if count == 1 else np.linspace(.42 if count > 3 else .46, .80 if count > 3 else .76, count)
-    return ["#" + "".join(f"{round(255 * value):02x}" for value in oklab(np.array([level, *lab[1:]]), inverse=True))
-            for level in levels]
 
 
 def ordered(names):
@@ -166,44 +158,114 @@ def ordered(names):
 
 
 def styles(names):
-    """Branch hue for every method; settings of one branch are shades of it, the default darkest."""
-    groups = {}
+    """Singular stays cold, other internal branches warm, and baselines neutral across all plots."""
+    groups, colors = {}, {}
     for name in ordered(names):
-        groups.setdefault(family(name), []).append(name)
-    return {name: color for members in groups.values()
-            for name, color in zip(members, shades(FAMILIES.get(family(members[0]), "#52514e"), len(members)))}
+        branch = family(name)
+        group = "cold" if branch == "singular" else "warm" if branch in OURS else "neutral"
+        groups.setdefault(group, []).append(name)
+    for group, members in groups.items():
+        palette = VARIANTS[group]
+        if len(members) > len(palette):
+            cmap = matplotlib.colors.LinearSegmentedColormap.from_list(group, palette)
+            palette = [matplotlib.colors.to_hex(cmap(index / (len(members) - 1))) for index in range(len(members))]
+        colors.update(zip(members, palette))
+    return colors
 
 
-def plot(runs, output: Path, title: str):
-    """Held-out loss increase against the share of all model parameters removed, one curve per method."""
+def memory_basis(inference):
+    if inference.get("memory_basis"):
+        return inference["memory_basis"]
+    if not inference["workload"]["device"].startswith("cuda"):
+        return "cpu_storage"
+    # Earlier CUDA points used logical storage instead of resident allocator block sizes.
+    return "cuda_allocator" if inference.get("memory_convention", "").startswith("model/input footprint") else "cuda_storage"
+
+
+def plot(runs, output: Path, title: str, metric="removed"):
+    """Loss against removed parameters or measured resources of the executable inference representation."""
     if not runs:
         return False
+    resource = "peak_memory_bytes" if metric == "memory" else "matrix_flops"
+
+    def resource_signature(inference):
+        keys = ("workload", "torch_version", "implementation", "backend", "structural", "attention_backend")
+        values = {key: inference.get(key) for key in keys}
+        if metric == "memory":
+            values["memory_basis"] = memory_basis(inference)
+        return json.dumps(values, sort_keys=True)
+
+    references = {}
+    for _, result in runs.values():
+        dense = [row["inference"] for row in result["curve"] if row.get("target_sparsity") == 0
+                 and row.get("inference", {}).get("status") == "ok"]
+        dense += [row["_dense_inference"] for row in result["curve"] if "_dense_inference" in row]
+        dense += [result.get("inference", {}).get("dense", {})]
+        references[id(result)] = {resource_signature(value): value[resource] for value in dense
+                                  if value.get("status") == "ok" and value.get(resource, 0) > 0}
+    shared = {key: value for dense in references.values() for key, value in dense.items()}
+
+    def coordinate(row, result):
+        if metric == "removed":
+            return model_removed(row, result)
+        inference = row.get("inference", {})
+        if inference.get("status") != "ok":
+            return None
+        key = resource_signature(inference)
+        reference = references[id(result)].get(key, shared.get(key))
+        dense = row.get("_dense_inference", {})
+        if dense.get(resource, 0) > 0 and resource_signature(dense) == key:
+            reference = dense[resource]
+        return 100 * (1 - inference[resource] / reference) if reference is not None else None
+
     figure, axis = plt.subplots(figsize=(13, 8))
-    colors, margins, series, unplaced = styles(runs), set(), [], []
+    colors, margins, series = styles(runs), set(), []
+    allocator_available = metric == "memory" and any(
+        row.get("inference", {}).get("status") == "ok" and memory_basis(row["inference"]) == "cuda_allocator"
+        for _, result in runs.values() for row in result["curve"])
     for name, (run, result) in runs.items():
-        rows = [row for row in result["curve"] if "heldout_damage_percent" in row and model_removed(row, result) is not None]
+        rows = [row for row in result["curve"] if "heldout_damage_percent" in row and coordinate(row, result) is not None]
+        if allocator_available:
+            rows = [row for row in rows if memory_basis(row["inference"]) != "cuda_storage"]
+        if metric != "removed" and rows:
+            reference = rows[-1]["inference"]
+            rows = [row for row in rows if row["inference"]["workload"] == reference["workload"] and
+                    (metric != "memory" or memory_basis(row["inference"]) == memory_basis(reference))]
         good = [row for row in rows if row.get("accepted", True)]
         rejected = next((row for row in rows if row.get("accepted") is False), None)
         if result.get("selection", {}).get("enabled"):
             margins.add(result["selection"]["rho"])
         if good:
             series.append((name, result, good, rejected))
-        else:
-            unplaced.append(name)
+        elif metric != "removed":
+            measured = [row for row in result["curve"] if row.get("inference", {}).get("status") == "ok"]
+            if not measured:
+                reason = "no successful saved resource measurements"
+            elif not any(coordinate(row, result) is not None for row in measured):
+                reason = "no compatible full-model resource measurement for percentage savings"
+            else:
+                reason = "no accepted points with matching loss, workload and memory accounting"
+            print(f"{output}: omitted {name}: {reason}")
     if not series:
+        plt.close(figure)
         return False
     accepted_damage = [row["heldout_damage_percent"] for _, _, good, _ in series for row in good]
-    top = 130 * max(margins) if margins else 1.1 * max(accepted_damage)
+    top = max(6.5, 130 * max(margins) if margins else 1.1 * max(accepted_damage))
     bottom = 1.5 * min(0., min(accepted_damage)) - .2
     seen = set()
     for name, result, good, rejected in series:
-        x = [model_removed(row, result) for row in good]
+        x = [coordinate(row, result) for row in good]
         damage = [row["heldout_damage_percent"] for row in good]
         # A curve identical to an earlier one is dashed, so neither hides the other.
         signature = tuple((round(a, 2), round(b, 2)) for a, b in zip(x, damage))
         style = "--" if signature in seen else "-"
         seen.add(signature)
         pruned = [index for index, row in enumerate(good) if row["removed_percent"] > 0]
+        if metric != "removed" and 0 < len(pruned) <= 3:
+            for index in pruned:
+                target = good[index]["target_sparsity"]
+                axis.annotate(f"target {100 * target:g}%", (x[index], min(damage[index], top)),
+                              textcoords="offset points", xytext=(6, 6), fontsize=8, color=colors[name])
         if len(pruned) == 1:
             value = damage[pruned[0]]
             axis.scatter([x[pruned[0]]], [min(value, top)], s=70, clip_on=False, zorder=5, marker="D", color=colors[name], label=name)
@@ -211,19 +273,23 @@ def plot(runs, output: Path, title: str):
                 axis.annotate(f"{value:.1f}%", (x[pruned[0]], top), textcoords="offset points", xytext=(6, -4),
                               fontsize=8, color=colors[name], annotation_clip=False)
             continue
-        axis.plot(x, damage, marker="o", markersize=3.5, linewidth=2, linestyle=style, color=colors[name], label=name)
+        axis.plot(x, damage, marker="s" if "progressive" in name else "o", markersize=3.5, linewidth=2, linestyle=style, color=colors[name], label=name)
         if rejected is not None:
             value = rejected["heldout_damage_percent"]
-            axis.scatter(model_removed(rejected, result), min(value, top), marker="x" if value <= top else "^", s=70,
+            axis.scatter(coordinate(rejected, result), min(value, top), marker="x" if value <= top else "^", s=70,
                          linewidths=2, color=colors[name], zorder=5, clip_on=False)
-    xs = [value for _, result, good, _ in series for value in (model_removed(row, result) for row in good)]
-    low, high = min([0., *xs]), max([5., *xs])
-    for rho in sorted(margins):
+    xs = [coordinate(row, result) for _, result, good, _ in series for row in good]
+    low, high = min(0., min(xs)), max(5., max(xs))
+    span = high - low or abs(high) * .1 or 1.
+    axis.axhline(5., color="#8a6a2a", linestyle=":", linewidth=1.2)
+    for rho in sorted(margins - {.05}):
         axis.axhline(100 * rho, color="#8a6a2a", linestyle=(0, (4, 3)), linewidth=1.2)
     # Linear within +-1%, logarithmic beyond: small differences and collapses stay readable together.
     axis.set_yscale("symlog", linthresh=1.)
-    axis.set(xlabel="Total model parameters removed (%)", ylabel="Held-out loss increase from original (%, log beyond 1%)",
-             xlim=(low - .02 * (high - low), high + .04 * (high - low)), ylim=(bottom, top))
+    xlabel = {"removed": "Total model parameters removed (%)", "memory": "Peak inference memory saved vs. full model (%)",
+              "operations": "Inference matrix operations saved vs. full model (%)"}[metric]
+    axis.set(xlabel=xlabel, ylabel="Held-out loss increase from original (%, log beyond 1%)",
+             xlim=(low - .02 * span, high + .04 * span), ylim=(bottom, top))
     axis.grid(color="#e6e6e6", linewidth=.8)
     axis.set_axisbelow(True)
     for side in ("top", "right"):
@@ -239,19 +305,14 @@ def plot(runs, output: Path, title: str):
     for branch, members in columns.items():
         kind = "ours" if branch in OURS else "control" if branch == "reference" else "baseline"
         entries += [(blank, f"{branch} ({kind})")] + [
-            (handles[name], textwrap.fill(setting(name).removesuffix(" · unchecked"), 48)) for name in members]
+            (handles[name], textwrap.fill(setting(name).replace(" · unchecked", ""), 48)) for name in members]
         entries += [(blank, "")] * (depth - len(members))
     legend = figure.legend(*zip(*entries), loc="upper center", bbox_to_anchor=(.5, .94), ncol=len(columns), fontsize=8,
                            frameon=False, handlelength=1.6, columnspacing=1.8)
     for text in legend.get_texts()[::depth + 1]:
         text.set_fontweight("bold")
     figure.suptitle(title, fontsize=14, fontweight="bold")
-    note = "Latest completed run per method; one-shot runs joined across targets · dashed: identical to another curve · " \
-           "× first rejected step · ◆ single pruned point · brown line: validation margin"
-    if unplaced:
-        note += "\nNot placed (no total-parameter count): " + ", ".join(unplaced)
-    figure.text(.5, .01, note, ha="center", fontsize=8)
-    figure.tight_layout(rect=(0, .05, 1, .94 - .034 * (depth + 1)))
+    figure.tight_layout(rect=(0, 0, 1, .94 - .034 * (depth + 1)))
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=output.parent, suffix=output.suffix, delete=False) as handle:
         temporary = Path(handle.name)

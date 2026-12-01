@@ -2,5 +2,6 @@ defaults:
 - /settings@_here_: default
 - _self_
 name: joint_submodular
-# Four passes per step, as all existing joint_submodular runs did.
 rounds: 4
+options:
+  pricing: additive

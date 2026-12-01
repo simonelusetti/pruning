@@ -1,0 +1,6 @@
+enabled: true
+batch_size: 1
+dtype: ${oc.select:benchmark.dtype,float32}
+warmup: 1
+rtol: null
+atol: null

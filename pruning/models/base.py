@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import time
 import torch
 import torch.nn as nn
 from pruning.evaluation import classification_metrics, supervised_losses
@@ -28,44 +27,6 @@ def split_validation(data, seed=0):
     first, second = order[:len(x) // 2], order[len(x) // 2:]
     out["valA"], out["valB"] = (x[first], y[first]), (x[second], y[second])
     return out
-
-
-def profile(problem):
-    """Fastest of at least three held-out evaluations (repeated until a second has elapsed): the minimum is the
-    timing least affected by other load on the machine."""
-    times = []
-    while len(times) < 3 or (sum(times) < 1 and len(times) < 25):
-        started = time.perf_counter()
-        losses = problem.losses("reporting")
-        times.append(time.perf_counter() - started)
-    return losses, {"seconds": min(times), "repeats": len(times),
-                    "parameter_bytes": problem.parameter_bytes()}
-
-
-def silent(module):
-    """Output units of a linear layer that are identically zero."""
-    return module.weight.eq(0).all(1) & (module.bias.eq(0) if module.bias is not None else True)
-
-
-def shrink_linear(module, keep, dim):
-    weight = module.weight[keep] if dim == 0 else module.weight[:, keep]
-    bias = module.bias if module.bias is None or dim == 1 else module.bias[keep]
-    smaller = nn.Linear(weight.shape[1], weight.shape[0], bias=bias is not None,
-                        device=weight.device, dtype=weight.dtype)
-    smaller.weight.copy_(weight)
-    if bias is not None:
-        smaller.bias.copy_(bias)
-    return smaller
-
-
-@torch.no_grad()
-def compact_chain(container, indices):
-    """Drop hidden units of a ReLU chain of linear layers that are silent or never read downstream."""
-    for first, second in zip(indices, indices[1:]):
-        keep = ~(container[second].weight.eq(0).all(0) | silent(container[first]))
-        if not keep.all():
-            container[first] = shrink_linear(container[first], keep, 0)
-            container[second] = shrink_linear(container[second], keep, 1)
 
 
 def full(module):
@@ -96,17 +57,8 @@ class TorchProblem:
     def affine_modules(self):
         return {name: module for name, module in self.model.named_modules() if type(module) is nn.Linear}
 
-    def parameter_bytes(self):
-        return sum(parameter.numel() * parameter.element_size() for parameter in self.model.parameters())
-
     def outside_removed(self):
         return 0
-
-    def compact(self):
-        pass
-
-    def profile(self):
-        return profile(self)
 
     def prepare(self, index):
         return {}
@@ -158,6 +110,13 @@ class TorchProblem:
 
 
 class SupervisedProblem(TorchProblem):
+    def inference_inputs(self, batch_size):
+        from torch.utils.data import DataLoader
+        loader = DataLoader(self.splits["reporting"].dataset, batch_size=batch_size,
+                            generator=torch.Generator().manual_seed(0))
+        x, _ = next(iter(loader))
+        return (x,), {}
+
     def losses(self, split):
         estimation = self.cfg.branch.get("estimation", {})
         return supervised_losses(self.model, self.splits[split], self.device, self.cfg.benchmark.batch_size,

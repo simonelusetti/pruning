@@ -5,6 +5,8 @@ defaults:
 - protocol: default
 - schedule: default
 - runtime: default
+- compaction: csr
+- profiling: default
 - _self_
 validation: ${oc.select:protocol.validation,true}
 forge:

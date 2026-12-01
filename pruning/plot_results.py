@@ -46,8 +46,11 @@ def main():
         # Lock before loading so concurrent completion hooks cannot publish an older snapshot last.
         with output.with_suffix(".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            if not plot(load_runs(store, setting, include_running=args.include_running), output, title):
-                print(f"Plot unchanged: no saved {setting} runs with a pruning curve")
+            runs = load_runs(store, setting, include_running=args.include_running)
+            for metric, filename in (("removed", "comparison.png"), ("memory", "memory.png"),
+                                     ("operations", "operations.png")):
+                if not plot(runs, output.with_name(filename), title, metric):
+                    print(f"Plot unchanged: no saved {setting} runs with {metric} measurements")
 
 
 if __name__ == "__main__":

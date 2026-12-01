@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import time
 from pruning.evaluation import loss_change
+from pruning.profiling import measure_problem
 
 
 def targets(schedule):
@@ -48,7 +49,8 @@ def run_path(problem, method, cfg, recorder):
     accepted_state = problem.snapshot()
     denominator, model_total = problem.total, problem.model_parameters()
     validation_reference = problem.losses("validation") if cfg.validation else None
-    reporting_reference, dense = problem.profile()
+    reporting_reference = problem.losses("reporting")
+    dense = measure_problem(problem, cfg)
 
     def model_removed(remaining):
         return 100 * (denominator - remaining + problem.outside_removed()) / model_total
@@ -70,11 +72,14 @@ def run_path(problem, method, cfg, recorder):
                                "reference_loss": float(reporting_reference.mean())})
     accepted = {"step": 0, "target_sparsity": 0., "removed_percent": 0., "frac_removed": 0.,
                 "model_removed_percent": model_removed(denominator), "k_eff": problem.remaining(), **cleaned(denominator),
+                "inference": dense,
                 "accepted": True, "admissible": True if cfg.validation else None,
                 "heldout_loss": float(reporting_reference.mean()), "heldout_damage_percent": 0.,
                 "heldout_variance": float(reporting_reference.var()), **metrics(), "seconds": 0.}
     if cfg.validation:
         accepted.update(selection_loss=float(validation_reference.mean()), selection_damage_percent=0.)
+    if protocol.save_model:
+        recorder.checkpoint(problem, accepted)
     recorder.record(accepted)
     reason, proposal_index = "target_reached", 0
     for target in targets(schedule):
@@ -117,6 +122,9 @@ def run_path(problem, method, cfg, recorder):
                     row.update({f"{prefix}_{key}": value for key, value in statistics.items()})
             if reporting is not None:
                 row.update(metrics())
+            row["inference"] = measure_problem(problem, cfg)
+            if protocol.save_model and reporting is not None:
+                recorder.checkpoint(problem, row)
             active.update(status="complete", **row)
             recorder.record(row)
             print(f"{recorder.result['method']} step {index + 1}: {row['removed_percent']:.3f}% removed", flush=True)
@@ -136,10 +144,8 @@ def run_path(problem, method, cfg, recorder):
         recorder.run.push_log({"heldout_loss": reporting["loss"],
                                "heldout_damage_percent": reporting["damage_percent"]}, step=accepted["step"])
     if protocol.save_model:
-        recorder.checkpoint(problem, accepted)
-        recorder.result["model_artifact"] = "model.pt"
-    problem.compact()
-    values, endpoint = problem.profile()
-    endpoint["compaction_loss_change"] = float(values.mean()) - accepted["heldout_loss"]
-    recorder.result["inference"] = {"dense": dense, "endpoint": endpoint}
+        if "model_artifact" not in accepted:
+            recorder.checkpoint(problem, accepted)
+        recorder.result["model_artifact"] = accepted["model_artifact"]
+    recorder.result["inference"] = {"dense": dense, "endpoint": accepted["inference"]}
     return recorder.finish(reason, accepted)

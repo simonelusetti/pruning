@@ -21,6 +21,8 @@ def label(branch):
         parts += [branch.objective] if branch.objective != "kl" else []
         parts += ["uncompensated"] if branch.compensation == "none" else []
         parts += ["labels"] if branch.target == "labels" else []
+        if branch.name == "joint_submodular" and branch.options.get("pricing"):
+            parts += [f"{branch.options.pricing} costs"]
         parts += [f"{branch.rounds} rounds"] if branch.get("rounds", 1) > 1 else []
         parts += ["curvature per round"] if branch.get("round_curvature") else []
         if branch.name == "joint" and (branch.options.update_pool != branch.options.pool or branch.options.lambda_u == 0):
@@ -35,6 +37,17 @@ def validate(cfg):
     family, method = cfg.benchmark.family, cfg.branch.name
     paper = cfg.protocol.get("mode") == "paper"
     schedule = cfg.schedule
+    from pruning.compaction import BACKENDS
+    if cfg.compaction.backend not in BACKENDS:
+        raise ValueError(f"Unknown compaction backend {cfg.compaction.backend}; available: {tuple(BACKENDS)}")
+    if (not isinstance(cfg.profiling.enabled, bool) or not isinstance(cfg.compaction.structural, bool) or
+            not isinstance(cfg.profiling.batch_size, int) or cfg.profiling.batch_size < 1 or
+            not isinstance(cfg.profiling.warmup, int) or cfg.profiling.warmup < 0 or
+            cfg.profiling.dtype not in {"float16", "bfloat16", "float32", "float64"}):
+        raise ValueError("profiling needs a positive batch_size, nonnegative warmup and floating-point dtype")
+    if any(value is not None and (not math.isfinite(value) or value < 0)
+           for value in (cfg.profiling.rtol, cfg.profiling.atol)):
+        raise ValueError("profiling rtol/atol must be finite and nonnegative, or null for dtype defaults")
     if (schedule.mode not in {"progressive", "target"} or not 0 <= schedule.target <= 1 or
             not math.isfinite(schedule.target) or not 0 < schedule.step_size <= 1 or
             not isinstance(schedule.max_steps, int) or schedule.max_steps < 1):
@@ -115,6 +128,8 @@ def run_experiment(cfg, run):
                 "label": f"{label(cfg.branch)} · {execution} · " + ("validated" if cfg.validation else "unchecked"),
                 "device": cfg.runtime.device, "branch": OmegaConf.to_container(cfg.branch, resolve=True),
                 "schedule": OmegaConf.to_container(cfg.schedule, resolve=True), "validation": cfg.validation,
+                "compaction": OmegaConf.to_container(cfg.compaction, resolve=True),
+                "profiling": OmegaConf.to_container(cfg.profiling, resolve=True),
                 "protocol": OmegaConf.to_container(cfg.protocol, resolve=True)}
     if cfg.branch.name == "native":
         from pruning.baselines.native import NativeMethod, NativeProblem

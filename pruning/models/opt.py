@@ -5,7 +5,7 @@ import time
 from torch.utils.data import DataLoader, TensorDataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from pruning.evaluation import language_losses
-from pruning.models.base import TorchProblem, shrink_linear, silent
+from pruning.models.base import TorchProblem
 from pruning.paths import MODEL_CACHE
 from pruning.data import calibration_tokens, selection_sequences, wikitext_test_tokens, official_test_tokens
 
@@ -218,23 +218,11 @@ class OptProblem(TorchProblem):
             return self.total - sum(int(mask.sum()) for mask in self.extra["pruned_coordinates"].values())
         return self.total - (self.initial_nonzero - nonzero_count(self.model, self.layers_count, self.names))
 
-    @torch.no_grad()
-    def compact(self):
-        """Drop MLP units whose output is identically zero, leaving smaller dense layers."""
-        for layer in decoder_layers(self.model):
-            block = layer if self.model.config.model_type == "opt" else layer.mlp
-            names = ("fc1",) if block is layer else ("gate_proj", "up_proj")
-            consumer = block.fc2 if block is layer else block.down_proj
-            activation = block.activation_fn if block is layer else block.act_fn
-            dead = consumer.weight.eq(0).all(0) | silent(getattr(block, names[-1]))
-            if bool(activation(consumer.weight.new_zeros(1)).eq(0).all()):
-                dead |= silent(getattr(block, names[0]))
-            if not dead.any():
-                continue
-            keep = ~dead
-            for name in names:
-                setattr(block, name, shrink_linear(getattr(block, name), keep, 0))
-            setattr(block, "fc2" if block is layer else "down_proj", shrink_linear(consumer, keep, 1))
+    def inference_inputs(self, batch_size):
+        loader = DataLoader(TensorDataset(torch.cat(self.splits["reporting"])), batch_size=batch_size,
+                            generator=torch.Generator().manual_seed(0))
+        (ids,) = next(iter(loader))
+        return (ids,), {"use_cache": False}
 
     def losses(self, split):
         return language_losses(self.model, self.splits[split], self.sampling.evaluation_batch_size)

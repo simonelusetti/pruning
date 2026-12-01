@@ -4,7 +4,7 @@ import struct
 import torch
 import torch.nn as nn
 from pruning.paths import ROOT
-from pruning.models.base import SupervisedProblem, compact_chain
+from pruning.models.base import SupervisedProblem
 from pruning.evaluation import tensor_batches
 from pruning.nnprune.canonicalize.mlp import canonicalize_linear_chain
 DATA = ROOT / "outputs/cache/native_baselines/berman/mnist"
@@ -83,6 +83,3 @@ class MnistProblem(SupervisedProblem):
         if "pruned_coordinates" in self.extra:
             return self.masked_remaining()
         return self.total - self.initial_nonzero + nonzero(self.model)
-
-    def compact(self):
-        compact_chain(self.model.net, (0, 2, 4))
