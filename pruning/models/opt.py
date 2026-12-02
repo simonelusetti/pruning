@@ -8,6 +8,7 @@ from pruning.evaluation import language_losses
 from pruning.models.base import TorchProblem
 from pruning.paths import MODEL_CACHE
 from pruning.data import calibration_tokens, selection_sequences, wikitext_test_tokens, official_test_tokens
+from pruning.nnprune.vocabulary import vocabulary_modules
 
 
 def linear_layers(module: nn.Module) -> dict[str, nn.Linear]:
@@ -161,6 +162,13 @@ class OptProblem(TorchProblem):
             raise ValueError("accounting_modules must include every pruned module")
         self.total = parameter_count(self.model, self.layers_count, self.accounting_names)
         self.initial_nonzero = nonzero_count(self.model, self.layers_count, self.names)
+        self.vocabulary = {}
+        if cfg.branch.name in {"singular", "joint_submodular"} and cfg.branch.get("embedding_head", True):
+            if cfg.branch.unit == "neuron":
+                raise ValueError("embedding_head needs scalar candidates; disable it for unit=neuron")
+            self.vocabulary = vocabulary_modules(self.model)
+            self.total += sum(module.weight.numel() for module in self.vocabulary.values())
+            self.initial_nonzero += sum(int(torch.count_nonzero(module.weight)) for module in self.vocabulary.values())
         self.splits, self.metadata = language_splits(cfg, self.tokenizer, self.model.config.max_position_embeddings)
         self.calibration = self.b_sequences = None
         self.draws = self.estimates = 0
@@ -194,12 +202,14 @@ class OptProblem(TorchProblem):
                                config.num_attention_heads, llama) for index in range(self.layers_count)]
 
     def affine_modules(self):
-        return {f"{layer_prefix(self.model, index)}.{name}": module
+        return {**{f"{layer_prefix(self.model, index)}.{name}": module
                 for index, layer in enumerate(decoder_layers(self.model)[:self.layers_count])
-                for name, module in linear_layers(layer).items() if name in self.names}
+                for name, module in linear_layers(layer).items() if name in self.names}, **self.vocabulary}
 
-    def stage(self, name):
-        """Decoder block of a module, the unit of replay and of streamed factor estimation."""
+    def module_group(self, name):
+        """Parent module for module curvature and streamed curvature estimation."""
+        if name in self.vocabulary:
+            return -1 if self.vocabulary[name].embedding is not None else self.layers_count
         return int(name.removeprefix(layer_prefix(self.model, 0)[:-1]).split(".")[0])
 
     def fisher_data(self, count, seed):
@@ -216,7 +226,9 @@ class OptProblem(TorchProblem):
             if self.extra.get("pruned_coordinate_convention") == "live":
                 return self.masked_remaining()
             return self.total - sum(int(mask.sum()) for mask in self.extra["pruned_coordinates"].values())
-        return self.total - (self.initial_nonzero - nonzero_count(self.model, self.layers_count, self.names))
+        current = nonzero_count(self.model, self.layers_count, self.names)
+        current += sum(int(torch.count_nonzero(module.weight)) for module in self.vocabulary.values())
+        return self.total - (self.initial_nonzero - current)
 
     def inference_inputs(self, batch_size):
         loader = DataLoader(TensorDataset(torch.cat(self.splits["reporting"])), batch_size=batch_size,

@@ -14,6 +14,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from forge import ExperimentStore
 from omegaconf import OmegaConf
+from pruning.configuration import canonical_config
 
 
 # Labels recorded before the branches were renamed.
@@ -48,38 +49,46 @@ def settings(store: Path):
 
 
 def load_runs(store: Path, setting: str, *, include_running=False):
-    """Every method's curve in `setting` (a directory name from `setting_of`). A progressive method draws its latest run. One-shot runs (target mode,
+    """Every method's curve in `setting` (a directory name from `setting_of`). A multi-step method draws its latest run. Single-step runs,
     the authors' programs included) merge into one curve per label: the latest run per target, the dense point from a
     target-0 row. A row without a damage is measured against that dense loss."""
     database = ExperimentStore(store)
-    progressive, oneshot = {}, {}
+    multi_step_runs, single_step_runs = {}, {}
     for artifact in sorted(database.xps_dir.glob("*/*/result.json")):
         try:
             run = database.load_run(*artifact.relative_to(database.xps_dir).parts[:2])
             if (setting_of(run.experiment.config)[0] != setting or
                     run.status not in ({"done", "running"} if include_running else {"done"})):
                 continue
-            branch = run.experiment.config.branch
-            if branch.name == "joint_submodular" and branch.options.get("pricing") != "additive":
+            cfg = canonical_config(run.experiment.config)
+            branch = cfg.branch
+            schedule = cfg.get("schedule", {"mode": "single_step"})
+            if branch.name == "joint_submodular" and branch.get("moduel_damage") not in {"sum", "constraint"}:
                 continue
             result = json.loads(artifact.read_text())
             # Runs from before method labels were recorded predate the current methods and are not drawn.
             name = re.sub(r"^(continuous|discrete)", lambda match: RENAMED[match[1]], result.get("label") or "")
+            name = display_label(name)
             if not name or name.split(" · ")[0] in RETIRED or not result.get("curve"):
                 continue
+            if branch.name in OURS and branch.get("affine", True):
+                name = name.replace(" · affine", "")
+            if result.get("bias_bookkeeping") == "folded-v1":
+                name += " · net folding gains"
             if branch.name == "native":
-                schedule = result.get("schedule", {})
-                name += (f" · progressive {100 * schedule['step_size']:g}% to {100 * schedule['target']:g}%"
-                         if schedule.get("mode") == "progressive" else " · one-shot")
-            elif branch.name in {"singular", "joint_submodular"} and branch.get("rounds", 1) == 1:
-                name += " · 1 round"
+                name += (f" · multi-step {100 * schedule['step_size']:g}% to {100 * schedule['target']:g}%"
+                         if schedule.get("mode") == "multi_step" else " · single-step")
+            elif branch.name in {"singular", "joint_submodular"} and branch.get("substeps", 1) == 1:
+                name += " · 1 substep"
             if branch.name in OURS and run.experiment.config.benchmark.family in {"opt", "llama"}:
                 sample = run.experiment.config.sampling
                 name += f" · {sample.dataset} {sample.calibration_sequences}×{sample.context} calibration"
-            if result.get("schedule", {}).get("mode", "target") == "target":
-                config = OmegaConf.to_container(run.experiment.config, resolve=True)
+            if schedule.get("mode", "single_step") == "single_step":
+                config = OmegaConf.to_container(cfg, resolve=True)
                 config.pop("runtime", None), config.pop("forge", None), config.get("schedule", {}).pop("target", None)
                 config.get("protocol", {}).pop("save_model", None)
+                config["branch"].setdefault("affine", True)
+                config["branch"].setdefault("embedding_head", False)
                 if config.get("branch", {}).get("name") == "native":
                     config.pop("sampling", None)  # the authors' programs use their own published calibration
                 native_language = branch.name == "native" and branch.options.program != "berman"
@@ -93,14 +102,14 @@ def load_runs(store: Path, setting: str, *, include_running=False):
                         row = {**row, "_native_language": True}
                     if dense is not None:
                         row = {**row, "_dense_inference": dense}
-                    oneshot.setdefault(re.sub(r" · target [0-9.]+%", " · one-shot", name), []).append(
+                    single_step_runs.setdefault(re.sub(r" · single-step target [0-9.]+%", " · single-step", name), []).append(
                         (run.launched_on, config, run, result, row))
-            elif name not in progressive or run.launched_on > progressive[name][0].launched_on:
-                progressive[name] = run, result
+            elif name not in multi_step_runs or run.launched_on > multi_step_runs[name][0].launched_on:
+                multi_step_runs[name] = run, result
         except (OSError, ValueError, KeyError) as error:
             warnings.warn(f"Skipping unreadable Forge artifact {artifact}: {error}")
-    runs = dict(progressive)
-    for name, entries in oneshot.items():
+    runs = dict(multi_step_runs)
+    for name, entries in single_step_runs.items():
         # Only runs sharing the newest run's configuration (all but target and runtime) form its curve.
         newest = max(entries, key=lambda entry: entry[0])
         points = {}
@@ -114,6 +123,18 @@ def load_runs(store: Path, setting: str, *, include_running=False):
             if "heldout_damage_percent" not in row and dense is not None and "heldout_loss" in row:
                 row["heldout_damage_percent"] = 100 * (row["heldout_loss"] / dense["heldout_loss"] - 1)
     return dict(sorted(runs.items()))
+
+
+def display_label(name):
+    """Translate archived display text without rewriting experiment artifacts."""
+    name = name.replace("curvature per round", "substep curvature").replace("curvature per substep", "substep curvature")
+    name = re.sub(r"\b(\d+) rounds?\b", r"\1 substeps", name)
+    name = re.sub(r"\b1 substeps\b", "1 substep", name)
+    name = name.replace(" · replay", " · module curvature").replace(" · module substeps", " · module curvature")
+    name = name.replace(" · module substep", " · module curvature")
+    name = name.replace(" · progressive", " · multi-step").replace(" · one-shot", " · single-step")
+    name = name.replace(" · additive costs", " · sum damage")
+    return re.sub(r" · target (?=[0-9.]+%)", " · single-step target ", name)
 
 
 def compatible(first, second):
@@ -136,9 +157,9 @@ VARIANTS = {"cold": ["#0072b2", "#6656b7", "#009aa6", "#47a5db", "#293f75", "#7a
             "warm": ["#d55e00", "#b22222", "#c58d00", "#ee8646", "#86502d", "#de5a42", "#a65b00", "#bc704a"],
             "neutral": ["#111111", "#737373", "#454545", "#999999"]}
 OURS = ("singular", "joint_submodular", "joint", "classic")
-DEFAULTS = {"singular": "global · both · affine · kfac",
-            "joint_submodular": "global · both · affine · kfac",
-            "joint": "global · both · affine · fisher"}
+DEFAULTS = {"singular": "global · both · kfac",
+            "joint_submodular": "global · both · kfac",
+            "joint": "global · both · fisher"}
 
 
 def family(name):
@@ -155,6 +176,62 @@ def setting(name):
     if not rest:
         return "default" if family(name) in OURS else "re-implementation"
     return f"{rest} (default)" if DEFAULTS.get(family(name)) == rest else rest
+
+
+def legend_settings(names, runs):
+    """Only configuration fields that vary among this branch's curves in the current figure."""
+    configurations = {}
+    for name in names:
+        run, result = runs[name]
+        cfg = canonical_config(run.experiment.config)
+        branch, schedule = cfg.branch, cfg.get("schedule", {})
+        ours = family(name) in OURS
+        language = cfg.benchmark.family in {"opt", "llama"}
+        mode = schedule.get("mode", "single_step")
+        options = branch.get("options", {})
+        substeps = branch.get("substeps", 1)
+        fields = {
+            "implementation": None if ours else "authors' code" if branch.name == "native" else "re-implementation",
+            "scheme": options.get("scheme"),
+            "score": options.get("score"),
+            "scope": branch.get("scope"),
+            "unit": branch.get("unit"),
+            "biases": ("biases scored" if branch.get("affine", True) else "biases frozen") if ours else None,
+            "curvature": branch.get("curvature"),
+            "embedding_head": ("embedding/head on" if branch.get("embedding_head", False) else "embedding/head off")
+                              if ours and language else None,
+            "module_curvature": ("module curvature on" if branch.get("module_curvature", False) else "module curvature off")
+                                if ours else None,
+            "objective": branch.get("objective"),
+            "compensation": f"compensation {branch.compensation}" if "compensation" in branch else None,
+            "damage_reference": f"{branch.damage_reference} reference" if "damage_reference" in branch else None,
+            "moduel_damage": f"{branch.moduel_damage} damage" if "moduel_damage" in branch else None,
+            "substeps": f"{substeps} substep" + ("s" if substeps != 1 else "") if ours else None,
+            "substep_curvature": ("substep curvature on" if branch.get("substep_curvature", False) else "substep curvature off")
+                                 if ours else None,
+            "factor_backend": branch.get("factor_backend"),
+            "precision": branch.get("estimation", {}).get("dtype"),
+            "update_pool": f"{options['update_pool']} updates" if "update_pool" in options else None,
+            "update_penalty": f"update penalty {options['lambda_u']:g}" if "lambda_u" in options else None,
+            "schedule": mode.replace("_", "-"),
+            "step_size": f"step size {100 * schedule['step_size']:g}%" if mode == "multi_step" else None,
+            "target": f"target {100 * schedule['target']:g}%" if mode == "multi_step" else None,
+            "validation": "validation on" if cfg.get("validation", cfg.protocol.get("selection_check", False)) else "validation off",
+            "protocol": cfg.protocol.get("mode", "default"),
+            "folding": ("net folding gains" if result.get("bias_bookkeeping") == "folded-v1" else "legacy folding gains")
+                       if branch.name == "joint_submodular" or branch.name == "singular" and branch.get("unit") != "weight" else None,
+        }
+        if ours and language:
+            sample = cfg.sampling
+            fields.update(calibration_dataset=f"{sample.dataset} calibration",
+                          calibration_sequences=f"{sample.calibration_sequences} calibration sequences",
+                          calibration_context=f"{sample.context} calibration context")
+        configurations[name] = fields
+    keys = dict.fromkeys(key for fields in configurations.values() for key in fields)
+    varying = {key for key in keys if len({fields.get(key) for fields in configurations.values()
+                                          if fields.get(key) is not None}) > 1}
+    return {name: " · ".join(str(value) for key, value in fields.items() if key in varying and value is not None)
+            for name, fields in configurations.items()}
 
 
 def ordered(names):
@@ -280,7 +357,7 @@ def plot(runs, output: Path, title: str, metric="removed"):
                 axis.annotate(f"{value:.1f}%", (x[pruned[0]], top), textcoords="offset points", xytext=(6, -4),
                               fontsize=8, color=colors[name], annotation_clip=False)
             continue
-        axis.plot(x, damage, marker="s" if "progressive" in name else "o", markersize=3.5, linewidth=2, linestyle=style, color=colors[name], label=name)
+        axis.plot(x, damage, marker="s" if "multi-step" in name else "o", markersize=3.5, linewidth=2, linestyle=style, color=colors[name], label=name)
         if rejected is not None:
             value = rejected["heldout_damage_percent"]
             axis.scatter(coordinate(rejected, result), min(value, top), marker="x" if value <= top else "^", s=70,
@@ -306,14 +383,16 @@ def plot(runs, output: Path, title: str, metric="removed"):
     columns = {}
     for name in ordered(handles):
         columns.setdefault(family(name), []).append(name)
-    depth = max(map(len, columns.values()))
+    depth = max(len(members) if len(members) > 1 else 0 for members in columns.values())
     blank = plt.Line2D([], [], linestyle="none")
     entries = []
     for branch, members in columns.items():
         kind = "ours" if branch in OURS else "control" if branch == "reference" else "baseline"
-        entries += [(blank, f"{branch} ({kind})")] + [
-            (handles[name], textwrap.fill(setting(name).replace(" · unchecked", ""), 48)) for name in members]
-        entries += [(blank, "")] * (depth - len(members))
+        labels = legend_settings(members, runs)
+        entries += [(handles[members[0]] if len(members) == 1 else blank, f"{branch} ({kind})")]
+        if len(members) > 1:
+            entries += [(handles[name], textwrap.fill(labels[name], 48)) for name in members]
+        entries += [(blank, "")] * (depth - (len(members) if len(members) > 1 else 0))
     legend = figure.legend(*zip(*entries), loc="upper center", bbox_to_anchor=(.5, .94), ncol=len(columns), fontsize=8,
                            frameon=False, handlelength=1.6, columnspacing=1.8)
     for text in legend.get_texts()[::depth + 1]:

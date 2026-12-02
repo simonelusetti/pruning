@@ -3,5 +3,5 @@ options:
   program: slicegpt
   allow_version_mismatch: false
 label: native_slicegpt
-execution: target
+execution: single_step
 sparsity: 0.25

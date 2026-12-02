@@ -4,5 +4,5 @@ options:
   fisher_seed: ${oc.select:benchmark.fisher_seed,42}
   batch_size: 128
 label: berman
-execution: target
+execution: single_step
 sparsity: 0.5

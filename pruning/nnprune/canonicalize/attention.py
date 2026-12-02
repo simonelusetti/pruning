@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import torch
-from .mlp import canonicalize_mlp_tensors
+from pruning.nnprune.structures import attention_structures, canonicalize, head_rows, score_dims
 
 
 @dataclass(frozen=True)
@@ -28,29 +28,12 @@ class AttentionGroup:
         return self.q, self.k, self.v, self.o
 
 
-def score_dims(heads, width, rotary):
-    """Query/key rows that only act together: one per dimension, or each rotary pair."""
-    rows = torch.arange(width).view(heads, -1)
-    if rotary:
-        half = rows.shape[1] // 2
-        return torch.stack((rows[:, :half], rows[:, half:]), -1).reshape(-1, 2)
-    return rows.reshape(-1, 1)
-
-
-def head_rows(heads, width):
-    return torch.arange(width).view(heads, -1)
-
-
 @torch.no_grad()
 def canonicalize_attention(q, k, v, o, heads, rotary):
     d, width = o.shape[0], q.shape[0]
-    canonicalize_mlp_tensors([v[:, :d], o[:, :width]], [v[:, d] if v.shape[1] > d else None,
-                                                       o[:, width] if o.shape[1] > width else None], (lambda x: x,))
-    dead = o[:, :width].eq(0).all(0).view(heads, -1).all(1)
-    rows = head_rows(heads, width)[dead.cpu()].flatten().to(q.device)
-    q[rows], k[rows], v[rows] = 0, 0, 0
-    if k.shape[1] > d:
-        k[:, d] = 0
-    dims = score_dims(heads, width, rotary).to(q.device)
-    silent = q[dims].eq(0).flatten(1).all(1) | k[dims][..., :d].eq(0).flatten(1).all(1)
-    q[dims[silent].flatten()], k[dims[silent].flatten()] = 0, 0
+    parameters = {name: (matrix[:, :fan], matrix[:, fan] if matrix.shape[1] > fan else None)
+                  for name, matrix, fan in (("q", q, d), ("k", k, d), ("v", v, d), ("o", o, width))}
+    structures = {structure.name: structure for structure in
+                  attention_structures(parameters, tuple(parameters), heads, rotary, nested=True)}
+    order = ("value_out", "value_in", "head_out", "head_in", "key_bias", "query_key")
+    canonicalize([structures[name] for name in order if name in structures], parameters)

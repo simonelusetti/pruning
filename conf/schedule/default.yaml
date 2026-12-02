@@ -1,4 +1,4 @@
-mode: ${oc.select:branch.execution,progressive}
+mode: ${oc.select:branch.execution,multi_step}
 target: ${oc.select:branch.sparsity,0.95}
 step_size: 0.05
 max_steps: ${oc.select:benchmark.max_steps,100000}

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
+from pruning.configuration import canonical_config
 
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
@@ -23,20 +24,27 @@ def compatible(a, b):
 
 
 def comparable(c):
-    c = OmegaConf.to_container(c, resolve=True)
+    c = OmegaConf.to_container(canonical_config(c), resolve=True)
     c.pop('runtime', None)
     c.pop('forge', None)
     c.pop('compaction', None)
     c.pop('profiling', None)
     c.get('protocol', {}).pop('save_model', None)
+    c['branch'].setdefault('affine', True)  # Distinguish archived runs with frozen biases.
+    c['branch'].setdefault('embedding_head', False)
     if c['branch']['name'] == 'native':
         c.pop('sampling', None)
     return c
 
 
 def saved_curve(path, result, config):
+    config = canonical_config(config)
     if result.get("status") != "complete":
         return False
+    if (config.branch.name == "joint_submodular" or
+            config.branch.name == "singular" and config.branch.unit != "weight"):
+        if result.get("bias_bookkeeping") != "folded-v1":
+            return False
     curve = [row for row in result.get("curve", []) if "heldout_loss" in row]
     if not curve:
         return False
@@ -72,14 +80,12 @@ def completed():
 def jobs():
     previous = completed()
     pending, skipped = [], []
-    common = ['protocol.save_model=true', 'profiling.enabled=true', 'branch.scope=local', 'branch.replay=true', 'sampling.refresh=fixed', 'validation=false']
+    common = ['protocol.save_model=true', 'profiling.enabled=true', 'sampling.refresh=fixed', 'validation=false']
     with initialize_config_dir(config_dir=str(ROOT / 'conf'), version_base=None):
         for benchmark in ['berman', 'opt', 'opt_slicegpt', 'llama_wanda', 'llama_flap', 'llama_llm_pruner']:
             for method in ['singular', 'joint_submodular']:
                 args = [f'benchmark={benchmark}', f'branch={method}', *common,
                         f'branch.estimation.dtype={"float64" if benchmark == "berman" else "float32"}']
-                if method == 'singular' and benchmark.startswith('opt'):
-                    args += ['branch.affine=false']
                 if benchmark.startswith('llama'):
                     args += ['runtime=llama', 'sampling.b_checkpoint=true']
                     if benchmark == 'llama_flap':
@@ -90,34 +96,34 @@ def jobs():
                     priority = 4
                 else:
                     args += [f'runtime.device={"cpu" if benchmark == "berman" else "cuda:0"}']
-                    minimum = 0 if benchmark == 'berman' else 6144
+                    minimum = 0 if benchmark == 'berman' else 12288
                     priority = 4
-                for rounds in [1, 16]:
-                    for mode in ['target', 'progressive']:
-                        curve_args = [*args, f'branch.rounds={rounds}',
-                                      f'branch.round_curvature={str(rounds > 1).lower()}', f'schedule={mode}']
-                        if mode == 'progressive':
+                for substeps in [1, 16]:
+                    for mode in ['single_step', 'multi_step']:
+                        curve_args = [*args, f'branch.substeps={substeps}',
+                                      f'branch.substep_curvature={str(substeps > 1).lower()}', f'schedule={mode}']
+                        if mode == 'multi_step':
                             curve_args += ['schedule.step_size=0.1']
-                        for target in (range(1, 10) if mode == 'target' else [9]):
+                        for target in (range(1, 10) if mode == 'single_step' else [9]):
                             overrides = [*curve_args, f'schedule.target={target / 10:g}']
                             cfg = comparable(compose(config_name='config', overrides=overrides))
                             match = next((path for c, r, path in previous if compatible(c, cfg)), None)
-                            name = f'{benchmark}/{method}/{mode}/{rounds}r/{target * 10}%'
+                            name = f'{benchmark}/{method}/{mode}/{substeps}-substeps/{target * 10}%'
                             if match:
                                 skipped.append((name, match))
                             else:
                                 pending.append(dict(name=name, args=overrides, minimum=minimum,
-                                                    priority=(1 if mode == 'progressive' else 2) if benchmark == 'opt' else priority,
-                                                    target=target, rounds=rounds, native=False, cpu=benchmark == 'berman'))
+                                                    priority=(1 if mode == 'multi_step' else 2) if benchmark == 'opt' else priority,
+                                                    target=target, substeps=substeps, native=False, cpu=benchmark == 'berman'))
         for program, benchmark in [('sparsegpt', 'opt'), ('slicegpt', 'opt_slicegpt'),
                                    ('wanda', 'llama_wanda'), ('flap', 'llama_flap'),
                                    ('llm_pruner', 'llama_llm_pruner'), ('berman', 'berman')]:
-            for mode in (['target', 'progressive'] if program == 'berman' else ['target']):
-                for target in (range(10) if mode == 'target' else [9]):
+            for mode in (['single_step', 'multi_step'] if program == 'berman' else ['single_step']):
+                for target in (range(10) if mode == 'single_step' else [9]):
                     args = [f'benchmark={benchmark}', f'branch=native_{program}', 'protocol=paper', 'protocol.save_model=true', 'profiling.enabled=true',
                             f'schedule={mode}', f'schedule.target={target / 10:g}',
                             'validation=false', f'runtime.device={"cpu" if program == "berman" else "cuda:0"}']
-                    if mode == 'progressive':
+                    if mode == 'multi_step':
                         args += ['schedule.step_size=0.1']
                     cfg = comparable(compose(config_name='config', overrides=args))
                     match = next((path for c, r, path in previous if compatible(c, cfg)), None)
@@ -128,7 +134,7 @@ def jobs():
                         pending.append(dict(name=name, args=args,
                                             minimum=20480 if benchmark.startswith('llama') else 0 if program == 'berman' else 6144,
                                             priority=0 if program in {'sparsegpt', 'slicegpt'} else 3 if benchmark.startswith('llama') else 4, target=target, native=True, cpu=program == 'berman'))
-    return sorted(pending, key=lambda j: (j['priority'], j['target'], j.get('rounds', 0), j['name'])), skipped
+    return sorted(pending, key=lambda j: (j['priority'], j['target'], j.get('substeps', 0), j['name'])), skipped
 
 
 def stamp(message):

@@ -3,5 +3,5 @@ options:
   program: sparsegpt
   allow_version_mismatch: false
 label: native_sparsegpt
-execution: target
+execution: single_step
 sparsity: 0.5

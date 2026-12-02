@@ -1,15 +1,15 @@
 scope: global
-replay: false
+module_curvature: false
 unit: both
-affine: true
 curvature: kfac
+embedding_head: true
 factor_backend: memory
 objective: kl
 compensation: full
-target: model
-# Score, select and compensate passes per schedule step; curvature re-estimated between passes or not.
-rounds: 1
-round_curvature: false
+damage_reference: model
+# Pruning cycles per step (per parent module when module_curvature=true).
+substeps: 1
+substep_curvature: false
 options:
   # Compensation solve shared by the K-FAC branches: masked CG to this relative residual.
   cg_rtol: 1.0e-06

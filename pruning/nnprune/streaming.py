@@ -13,7 +13,7 @@ class Store:
         if self.directory is None:
             self.items[key] = value
         else:
-            path = self.directory / f"{len(self.items)}.pt"
+            path = self.items.get(key, self.directory / f"{len(self.items)}.pt")
             torch.save(value, path)
             self.items[key] = path
 

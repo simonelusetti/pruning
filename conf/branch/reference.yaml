@@ -7,5 +7,5 @@ options:
   fisher_n: ${oc.select:benchmark.fisher_n,null}
   fisher_seed: ${oc.select:benchmark.fisher_seed,42}
   batch_size: 32
-execution: target
+execution: single_step
 sparsity: 0.5

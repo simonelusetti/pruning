@@ -6,6 +6,7 @@ import torch
 from torch.utils.checkpoint import checkpoint as recompute
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
+from pruning.nnprune.vocabulary import VocabularyModule, VocabularyStatistics, VocabularyCurvature
 
 
 class StopForward(Exception):
@@ -27,26 +28,51 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
     b_inputs = inputs if b_inputs is None else b_inputs
     weights = torch.ones(len(inputs), device=inputs.device) if weights is None else weights
     dtype = getattr(torch, settings.dtype)
+    vocabulary = {name: VocabularyStatistics(module, dtype) for name, module in modules.items()
+                  if isinstance(module, VocabularyModule)}
+    observations = len(modules) - len(vocabulary) + sum(len(module.roles()) for module in modules.values()
+                                                     if isinstance(module, VocabularyModule))
 
     def weighted(values):
         return values * scale.reshape(-1, *([1] * (values.ndim - 1))).to(values)
+
+    def sampled(gradient, count):
+        gradient = weighted(gradient)
+        if settings.causal:
+            gradient = gradient.reshape(*batch_shape, -1)[:, :-1]
+            if max_b_tokens is not None:
+                quota = max(1, math.ceil(max_b_tokens / len(b_inputs)))
+                positions = torch.linspace(0, gradient.shape[1] - 1, min(quota, gradient.shape[1]),
+                                           device=gradient.device).long()
+                gradient = gradient.index_select(1, positions)
+        gradient = gradient.detach().reshape(-1, gradient.shape[-1]).to(dtype)
+        return gradient if max_b_tokens is None else gradient[:max(0, max_b_tokens - count)]
+
+    for name, stats in vocabulary.items():
+        for role, module in modules[name].roles():
+            def capture_vocabulary(_module, args, output, key=name, use=role):
+                stats = vocabulary[key]
+                if phase == "a" or (shared and forwarding):
+                    stats.input(use, args[0], scale)
+                if phase == "a":
+                    seen.add((key, use))
+                    if len(seen) == observations:
+                        raise StopForward
+                else:
+                    output.requires_grad_(True)
+                    def accumulate_vocabulary(gradient):
+                        stats.gradient(use, sampled(gradient, stats.data[use][3]))
+                    output.register_hook(accumulate_vocabulary)
+            handles.append(module.register_forward_hook(capture_vocabulary))
     for name, module in modules.items():
+        if name in vocabulary:
+            continue
         width = module.in_features + int(module.bias is not None)
         statistics[name] = [module.weight.new_zeros((width, width), dtype=dtype),
                             module.weight.new_zeros((module.out_features,) * 2, dtype=dtype), 0, 0]
 
         def accumulate(gradient, key=name):
-            gradient = weighted(gradient)
-            if settings.causal:
-                gradient = gradient.reshape(*batch_shape, -1)[:, :-1]
-                if max_b_tokens is not None:
-                    quota = max(1, math.ceil(max_b_tokens / len(b_inputs)))
-                    positions = torch.linspace(0, gradient.shape[1] - 1, min(quota, gradient.shape[1]),
-                                               device=gradient.device).long()
-                    gradient = gradient.index_select(1, positions)
-            gradient = gradient.detach().reshape(-1, gradient.shape[-1]).to(dtype)
-            if max_b_tokens is not None:
-                gradient = gradient[:max(0, max_b_tokens - statistics[key][3])]
+            gradient = sampled(gradient, statistics[key][3])
             statistics[key][1].addmm_(gradient.T, gradient)
             statistics[key][3] += len(gradient)
 
@@ -61,7 +87,7 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
                 statistics[key][2] += len(values)
             if phase == "a":
                 seen.add(key)
-                if len(seen) == len(modules):
+                if len(seen) == observations:
                     raise StopForward
             else:
                 output.requires_grad_(True)
@@ -87,7 +113,9 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
         with torch.enable_grad():
             b_weights = weights if b_inputs is inputs else torch.ones(len(b_inputs), device=b_inputs.device)
             for x, scale in DataLoader(TensorDataset(b_inputs, b_weights.sqrt()), batch_size=b_batch_size or settings.batch):
-                if max_b_tokens is not None and min(values[3] for values in statistics.values()) >= max_b_tokens:
+                counts = [values[3] for values in statistics.values()] + [data[3] for stats in vocabulary.values()
+                                                                        for data in stats.data.values()]
+                if max_b_tokens is not None and min(counts) >= max_b_tokens:
                     break
                 x = x.detach().requires_grad_(x.is_floating_point())
                 batch_shape = x.shape[:2]
@@ -128,6 +156,7 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
         for factor, damping in ((a, settings.a_damping), (b, settings.b_damping)):
             factor.diagonal().add_(damping * factor.diag().mean().clamp_min(torch.finfo(factor.dtype).eps))
         factors[name] = a, b
+    factors.update({name: stats.factors(settings) for name, stats in vocabulary.items()})
     return factors
 
 
@@ -168,18 +197,26 @@ class KFAC:
     rows and columns that still hold a `live` coordinate."""
     def __init__(self, factors, *, inverses=False, live=None):
         self.factors = factors
+        self.vocabulary = {name: VocabularyCurvature(values, None if live is None else live[name], inverses)
+                           for name, values in factors.items() if values[1].ndim == 1}
         self.inverses = {name: (inverse(a, None if live is None else live[name].any(0)),
                                 inverse(b, None if live is None else live[name].any(1)))
-                         for name, (a, b) in factors.items()} if inverses else None
+                         for name, values in factors.items() if name not in self.vocabulary
+                         for a, b in [values]} if inverses else None
 
     def product(self, values):
-        return {name: self.factors[name][1] @ value @ self.factors[name][0] for name, value in values.items()}
+        return {name: self.vocabulary[name].product(value) if name in self.vocabulary else
+                self.factors[name][1] @ value @ self.factors[name][0] for name, value in values.items()}
 
     def diagonal(self, name):
+        if name in self.vocabulary:
+            return self.vocabulary[name].diagonal()
         a, b = self.factors[name]
         return b.diag()[:, None] * a.diag()[None, :]
 
     def inverse_diagonal(self, name):
+        if name in self.vocabulary:
+            return self.vocabulary[name].inverse_diagonal()
         a, b = self.inverses[name]
         return b.diag()[:, None] * a.diag()[None, :]
 
@@ -187,7 +224,8 @@ class KFAC:
         if self.inverses is None:
             return {name: value / self.diagonal(name).clamp_min(torch.finfo(value.dtype).tiny)
                     for name, value in values.items()}
-        return {name: self.inverses[name][1] @ value @ self.inverses[name][0] for name, value in values.items()}
+        return {name: self.vocabulary[name].precondition(value) if name in self.vocabulary else
+                self.inverses[name][1] @ value @ self.inverses[name][0] for name, value in values.items()}
 
 
 def conjugate_gradient(metric, rhs, free, *, tolerance, iterations, patience=None, damage=None, drop=0.):

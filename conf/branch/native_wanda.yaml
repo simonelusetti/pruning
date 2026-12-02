@@ -4,5 +4,5 @@ options:
   sparsity_type: unstructured
   allow_version_mismatch: false
 label: native_wanda
-execution: target
+execution: single_step
 sparsity: 0.5

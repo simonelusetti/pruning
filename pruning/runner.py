@@ -6,6 +6,7 @@ import torch
 from omegaconf import OmegaConf
 from pruning.engine import run_path
 from pruning.results import Recorder
+from pruning.configuration import canonical_config
 
 OURS = {"joint", "joint_submodular", "singular"}
 SUPPORTED = {"mnist": {"classic", "joint", "berman", "reference"} | OURS,
@@ -13,18 +14,20 @@ SUPPORTED = {"mnist": {"classic", "joint", "berman", "reference"} | OURS,
              "llama": {"reference", "native"} | OURS}
 
 
-def label(branch):
+def label(branch, *, language=False):
     """Method name in plots: our methods and the reference controls are named by their settings."""
     if branch.name in OURS:
-        parts = [branch.name, branch.scope, branch.unit, "affine" if branch.affine else "linear", branch.curvature]
-        parts += ["replay"] if branch.replay else []
+        parts = [branch.name, branch.scope, branch.unit, branch.curvature]
+        if language and branch.name in {"singular", "joint_submodular"} and branch.get("embedding_head", False):
+            parts += ["embedding/head"]
+        parts += ["module curvature"] if branch.module_curvature else []
         parts += [branch.objective] if branch.objective != "kl" else []
         parts += ["uncompensated"] if branch.compensation == "none" else []
-        parts += ["labels"] if branch.target == "labels" else []
-        if branch.name == "joint_submodular" and branch.options.get("pricing"):
-            parts += [f"{branch.options.pricing} costs"]
-        parts += [f"{branch.rounds} rounds"] if branch.get("rounds", 1) > 1 else []
-        parts += ["curvature per round"] if branch.get("round_curvature") else []
+        parts += ["labels"] if branch.damage_reference == "labels" else []
+        if branch.name == "joint_submodular":
+            parts += [f"{branch.moduel_damage} damage"]
+        parts += [f"{branch.substeps} substeps"] if branch.get("substeps", 1) > 1 else []
+        parts += ["substep curvature"] if branch.get("substep_curvature") else []
         if branch.name == "joint" and (branch.options.update_pool != branch.options.pool or branch.options.lambda_u == 0):
             parts += [f"{branch.options.update_pool} updates" + (" free" if branch.options.lambda_u == 0 else "")]
         return " · ".join(parts)
@@ -48,18 +51,18 @@ def validate(cfg):
     if any(value is not None and (not math.isfinite(value) or value < 0)
            for value in (cfg.profiling.rtol, cfg.profiling.atol)):
         raise ValueError("profiling rtol/atol must be finite and nonnegative, or null for dtype defaults")
-    if (schedule.mode not in {"progressive", "target"} or not 0 <= schedule.target <= 1 or
+    if (schedule.mode not in {"multi_step", "single_step"} or not 0 <= schedule.target <= 1 or
             not math.isfinite(schedule.target) or not 0 < schedule.step_size <= 1 or
             not isinstance(schedule.max_steps, int) or schedule.max_steps < 1):
-        raise ValueError("schedule needs mode=progressive|target, target in [0,1], positive step_size and max_steps")
+        raise ValueError("schedule needs mode=multi_step|single_step, target in [0,1], positive step_size and max_steps")
     if not isinstance(cfg.validation, bool):
         raise ValueError("validation must be true or false")
     if paper and (method != "native" or cfg.validation):
         raise ValueError("protocol=paper needs a native branch and validation=false; use protocol=default for validation")
     if method == "native":
         from pruning.baselines.specs import SPECS
-        if schedule.mode == "progressive" and not SPECS[cfg.branch.options.program].get("progressive", False):
-            raise ValueError("This native launcher supports one target from dense; use schedule=target or an internal method for progressive pruning")
+        if schedule.mode == "multi_step" and not SPECS[cfg.branch.options.program].get("multi_step", False):
+            raise ValueError("This native launcher supports a single step from dense; use schedule=single_step or an internal method for multi-step pruning")
     if not paper and (family not in SUPPORTED or method not in SUPPORTED[family]):
         raise ValueError(f"unsupported benchmark/method: {cfg.benchmark.name}/{method}")
     p, s = cfg.protocol, cfg.sampling
@@ -115,6 +118,7 @@ def method_for(cfg, problem, options):
 
 
 def run_experiment(cfg, run):
+    cfg = canonical_config(cfg)
     validate(cfg)
     if cfg.protocol.get("mode") == "paper":
         from pruning.baselines.native import run_paper
@@ -122,10 +126,11 @@ def run_experiment(cfg, run):
     torch.set_num_threads(cfg.runtime.threads)
     torch.manual_seed(cfg.benchmark.seed)
     random.seed(cfg.benchmark.seed)
-    execution = (f"target {100 * cfg.schedule.target:g}%" if cfg.schedule.mode == "target" else
-                 f"progressive {100 * cfg.schedule.step_size:g}% to {100 * cfg.schedule.target:g}%")
+    execution = (f"single-step target {100 * cfg.schedule.target:g}%" if cfg.schedule.mode == "single_step" else
+                 f"multi-step {100 * cfg.schedule.step_size:g}% to {100 * cfg.schedule.target:g}%")
+    branch_label = label(cfg.branch, language=cfg.benchmark.family in {"opt", "llama"})
     metadata = {"benchmark": cfg.benchmark.name, "method": cfg.branch.name,
-                "label": f"{label(cfg.branch)} · {execution} · " + ("validated" if cfg.validation else "unchecked"),
+                "label": f"{branch_label} · {execution} · " + ("validated" if cfg.validation else "unchecked"),
                 "device": cfg.runtime.device, "branch": OmegaConf.to_container(cfg.branch, resolve=True),
                 "schedule": OmegaConf.to_container(cfg.schedule, resolve=True), "validation": cfg.validation,
                 "compaction": OmegaConf.to_container(cfg.compaction, resolve=True),
@@ -141,8 +146,13 @@ def run_experiment(cfg, run):
         OmegaConf.to_container(cfg.branch.options, resolve=True))
     problem = problem_for(cfg, options)
     method = method_for(cfg, problem, options)
+    if cfg.branch.name in {"singular", "joint_submodular"} and method.cleanup:
+        metadata["bias_bookkeeping"] = "folded-v1"
     if cfg.benchmark.family in {"opt", "llama"}:
         metadata.update(model=cfg.benchmark.model, model_dtype=cfg.benchmark.dtype,
                         sampling=OmegaConf.to_container(cfg.sampling, resolve=True),
                         pruning_modules=list(problem.names), accounting_modules=list(problem.accounting_names))
+        if problem.vocabulary:
+            metadata["vocabulary_curvature"] = {"approximation": "diagonal vocabulary; sum of role factors",
+                                                "blocks": list(problem.vocabulary), "cross_use_terms": False}
     return run_path(problem, method, cfg, Recorder(run, metadata))

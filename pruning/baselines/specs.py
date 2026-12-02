@@ -90,7 +90,7 @@ SPECS = {
                      "accelerate": "0.18.0"},
     },
     "berman": {
-        "progressive": True,
+        "multi_step": True,
         "url": "https://github.com/edhirst/Fdist_Pruning.git",
         "commit": "8d60ea99027a284f8f02834e8d7d5c72bc278cda",
         "paper": "Optimal Pruning for Neural Architectures using Fisher Information Distances",

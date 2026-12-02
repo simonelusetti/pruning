@@ -4,5 +4,5 @@ options:
   allow_version_mismatch: false
   scheme: f_dist_iterative
 label: native_berman
-execution: target
+execution: single_step
 sparsity: 0.5

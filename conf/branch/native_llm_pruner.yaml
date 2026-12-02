@@ -3,5 +3,5 @@ options:
   program: llm_pruner
   allow_version_mismatch: false
 label: native_llm_pruner
-execution: target
+execution: single_step
 sparsity: 0.25

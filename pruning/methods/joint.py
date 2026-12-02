@@ -199,10 +199,10 @@ class Joint:
 
     def __init__(self, problem, branch):
         validate(branch, curvatures=("fisher", "kfac"), scopes=("global",))
-        if (branch.objective != "kl" or branch.factor_backend != "memory" or branch.replay or
-                branch.compensation != "full" or branch.target != "model" or branch.rounds != 1 or branch.round_curvature):
+        if (branch.objective != "kl" or branch.factor_backend != "memory" or branch.module_curvature or
+                branch.compensation != "full" or branch.damage_reference != "model" or branch.substeps != 1 or branch.substep_curvature):
             raise ValueError("joint builds its own curvature, compensation and moves: objective=kl, factor_backend=memory, "
-                             "replay=false, compensation=full, target=model, rounds=1, round_curvature=false")
+                             "module_curvature=false, compensation=full, damage_reference=model, substeps=1, substep_curvature=false")
         options = self.options = branch.options
         self.branch, self.estimation = branch, branch.estimation
         if (min(options.lambda_u, options.lambda_d, options.mu) < 0 or min(options.window, options.max_group) < 1 or
@@ -226,10 +226,6 @@ class Joint:
         network.chains = self.chains if self.branch.unit != "weight" else []
         x, _ = problem.fisher_data(estimation.n, estimation.seed)
         allowed = torch.ones_like(network.live)
-        if not self.branch.affine:
-            for name, value in network.parameters.items():
-                if value.ndim < 2:
-                    allowed[network.indices(name).flatten()] = False
         if self.branch.curvature == "kfac":
             modules = {name: module for name, module in problem.model.named_modules() if type(module) is torch.nn.Linear}
             fisher = KroneckerMetric(network, kronecker_factors(problem.model, x, estimation, modules), estimation.likelihood)

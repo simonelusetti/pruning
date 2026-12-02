@@ -1,4 +1,4 @@
-"""Structural ranking with fixed parameter costs, discounted cuts and unique cleanup savings."""
+"""Structural ranking with summed parameter damage or joint linear-constraint damage, and unique cleanup gains."""
 from __future__ import annotations
 
 import heapq
@@ -7,6 +7,7 @@ import torch
 from pruning.methods.kfac import Coefficients, trusted, validate
 from pruning.models.base import full
 from pruning.nnprune.streaming import kth
+from pruning.nnprune.structures import condition_groups
 
 
 class Remaining:
@@ -63,12 +64,26 @@ class Remaining:
         self.price[:, priced] = 0
         return gain, changed, index
 
+    def retain_bias(self, rows, initial):
+        rows = rows[~self.active[rows, -1]]
+        counted = initial[rows, -1].long()
+        self.active[rows, -1] = True
+        self.counted[rows, -1] = counted.bool()
+        self.rows["active"][rows] += 1
+        self.rows["count"][rows] += counted
+        self.cols["active"][-1] += len(rows)
+        self.cols["count"][-1] += counted.sum()
+        return int(counted.sum()), rows
+
 
 class Ranking:
-    def __init__(self, co, group, modules, structures):
+    def __init__(self, co, group, modules, structures, constraint_costs=None):
         self.co, self.entries, self.heap = co, [], []
         self.modules = modules
         self.watch = {name: ([], []) for name in self.modules}
+        self.fold_watch = {name: set() for name in self.modules}
+        self.reserved_bias = {name: torch.zeros(module.active.shape[0], dtype=torch.bool, device=co.device)
+                              for name, module in modules.items()}
         self.chunks, self.chosen, self.scalars = {}, {}, {}
         for names, _ in group:
             chunks, chosen = self.chunks[names], self.chosen[names] = [], []
@@ -78,53 +93,91 @@ class Ranking:
                     self.scalars[name] = names, len(chunks), co.candidates(name).to(co.device) & module.counted[:, :module.price.shape[1]]
                     chunks.append({"name": name})
                     chosen.append(torch.zeros_like(module.price, dtype=torch.bool))
-            for position, structure in enumerate(structures[names]):
-                count = len(structure.parts[0].index)
-                choice = torch.zeros(count, dtype=torch.long, device=co.device)
+            for position, alternatives in enumerate(condition_groups(structures[names])):
+                effects = tuple(structures[names][index] for index, _ in alternatives)
+                conditions = tuple(effect.conditions[condition] for effect, (_, condition) in zip(effects, alternatives))
+                parts = effects[0].parts
+                count = len(parts[0].index)
+                condition = torch.zeros(count, dtype=torch.long, device=co.device)
                 key = len(self.entries)
-                self.entries.append({"names": names, "position": len(chunks), "structure": structure,
+                self.entries.append({"names": names, "position": len(chunks), "parts": parts,
+                                     "effects": effects, "conditions": conditions,
                                      "ratio": torch.full((count,), torch.inf, dtype=torch.float64, device=co.device),
-                                     "choice": choice, "version": 0})
-                chunks.append({"structure": position, "choice": choice.clone()})
+                                     "costs": None if constraint_costs is None else constraint_costs[names][position],
+                                     "condition": condition, "version": 0})
+                chunks.append({"alternatives": alternatives, "condition": condition.clone()})
                 chosen.append(torch.zeros(count, dtype=torch.bool, device=co.device))
-                for part in structure.parts:
+                for part in parts:
                     length = self.modules[part.name].active.shape[part.axis]
                     owner = torch.full((length,), -1, dtype=torch.long, device=co.device)
                     index = part.index.to(co.device)
                     owner[index.flatten()] = torch.arange(count, device=co.device)[:, None].expand_as(index).flatten()
                     self.watch[part.name][part.axis].append((key, owner))
+                for effect in effects:
+                    if effect.fold_to is not None:
+                        self.fold_watch[effect.fold_to].add(key)
                 self.refresh(key)
+
+    def folding(self, structure, members):
+        if structure.fold_to is None:
+            return None
+        target = self.modules[structure.fold_to]
+        index = structure.parts[1].index[members.cpu()].to(self.co.device)
+        return target.active[:, index].any(-1).T
 
     def refresh(self, key, members=None):
         entry = self.entries[key]
-        structure = entry["structure"]
         members = torch.arange(len(entry["ratio"]), device=self.co.device) if members is None else members
-        costs = torch.stack([self.modules[cut.name].values(cut, members, "cost", cut=True).clamp_min(0)
-                             for cut in structure.cuts])
-        counts = torch.stack([self.modules[cut.name].values(cut, members, "active", cut=True) for cut in structure.cuts])
-        gain = sum(self.modules[part.name].values(part, members, "count") for part in structure.parts)
-        active = sum(self.modules[part.name].values(part, members, "active") for part in structure.parts)
-        cost, choice = costs.min(0)
+        # A joint condition price cannot be discounted by subtracting standalone parameter scores.
+        costs = (entry["costs"][:, members] if entry["costs"] is not None else
+                 torch.stack([self.modules[condition.name].values(condition, members, "cost", cut=True).clamp_min(0)
+                              for condition in entry["conditions"]]))
+        counts = torch.stack([self.modules[condition.name].values(condition, members, "active", cut=True)
+                              for condition in entry["conditions"]])
+        gain = sum(self.modules[part.name].values(part, members, "count") for part in entry["parts"])
+        active = sum(self.modules[part.name].values(part, members, "active") for part in entry["parts"])
+        gains = gain.to(costs).expand_as(costs).clone()
+        # Compensation fixes the constant later; reserve every destination slot its effect could reuse.
+        for index, effect in enumerate(entry["effects"]):
+            support = self.folding(effect, members)
+            if support is not None:
+                target = self.modules[effect.fold_to]
+                reused = ~target.active[:, -1] & self.co.initial[effect.fold_to][:, -1]
+                gains[index] -= (support & reused).sum(1)
+        ratios = torch.where(gains > 0, costs / gains.clamp_min(1), torch.inf)
+        ratio, condition = ratios.min(0)
         complete = counts.eq(0).any(0) & active.gt(0)
-        choice = torch.where(complete, counts.ne(0).long().argmin(0), choice)
-        ratio = torch.where(gain > 0, cost / gain.clamp_min(1), torch.inf)
-        # Finish already completed cuts even at the quota: this is cleanup, not another paid deletion.
+        condition = torch.where(complete, gains.masked_fill(counts.ne(0), -torch.inf).argmax(0), condition)
+        # Satisfied conditions still trigger free canonicalization at the quota.
         ratio = ratio.masked_fill(complete, -torch.inf).nan_to_num(nan=torch.inf, posinf=torch.inf, neginf=-torch.inf)
-        entry["ratio"][members], entry["choice"][members] = ratio, choice
+        entry["ratio"][members], entry["condition"][members] = ratio, condition
         ratio, member = entry["ratio"].min(0)
         entry["version"] += 1
         entry["best"] = float(ratio), key, entry["version"], int(member)
         heapq.heappush(self.heap, entry["best"])
 
-    def update(self, changes):
+    def update(self, changes, folding=None):
         dirty, total = {}, 0
         for name, rows, cols in changes:
             gain, rows, cols = self.modules[name].remove(rows, cols)
             total += gain
+            if rows.numel() and cols.numel() and (cols == self.modules[name].active.shape[1] - 1).any():
+                for key in self.fold_watch[name]:
+                    dirty.setdefault(key, []).append(torch.arange(len(self.entries[key]["ratio"]), device=self.co.device))
             for axis, indices in enumerate((rows, cols)):
                 for key, owner in self.watch[name][axis]:
                     members = owner[indices]
                     dirty.setdefault(key, []).append(members[members >= 0])
+        if folding is not None:
+            name, rows = folding
+            self.reserved_bias[name][rows] = True
+            reused, rows = self.modules[name].retain_bias(rows, self.co.initial[name])
+            total -= reused
+            for key, owner in self.watch[name][0]:
+                members = owner[rows]
+                dirty.setdefault(key, []).append(members[members >= 0])
+            for key in self.fold_watch[name]:
+                dirty.setdefault(key, []).append(torch.arange(len(self.entries[key]["ratio"]), device=self.co.device))
         for key, members in dirty.items():
             members = torch.cat(members).unique()
             if len(members):
@@ -140,13 +193,19 @@ class Ranking:
         return self.heap[0] if self.heap else (math.inf, None, None, None)
 
     def weights(self, quota):
-        finite = sum(int(allowed.sum()) for _, _, allowed in self.scalars.values())
+        allowed_now = {}
+        for name, (names, index, allowed) in self.scalars.items():
+            allowed = allowed & self.modules[name].counted & ~self.chosen[names][index]
+            # A folded slot's new value cannot be priced until the next scoring pass.
+            allowed[:, -1] &= ~self.reserved_bias[name]
+            allowed_now[name] = allowed
+        finite = sum(int(allowed.sum()) for allowed in allowed_now.values())
         def scores():
-            for name, (_, _, allowed) in self.scalars.items():
+            for name, allowed in allowed_now.items():
                 yield self.modules[name].price.masked_fill(~allowed, torch.inf), None
         threshold = kth(scores, min(quota, finite)) if finite and quota else -math.inf
         values, sources, positions = [], [], []
-        for source, (name, (_, _, allowed)) in enumerate(self.scalars.items()):
+        for source, (name, allowed) in enumerate(allowed_now.items()):
             found = (self.modules[name].price.le(threshold) & allowed).nonzero()
             values.append(self.modules[name].price[found[:, 0], found[:, 1]].cpu())
             sources.append(torch.full((len(found),), source, dtype=torch.long))
@@ -157,7 +216,8 @@ class Ranking:
         order = values.argsort()
         return values[order], sources[order], positions[order]
 
-    def select(self, quota):
+    def deletion_substep(self, quota):
+        """Deletion substep: select a set with discounted costs and unique cleanup gains."""
         values, sources, positions = self.weights(quota)
         scalars = list(self.scalars)
         total, pointer = 0, 0
@@ -168,12 +228,15 @@ class Ranking:
             weight = float(values[pointer]) if pointer < len(values) else math.inf
             if key is not None and ratio < math.inf and ratio <= weight:
                 entry = self.entries[key]
-                names, index, structure = entry["names"], entry["position"], entry["structure"]
+                names, index = entry["names"], entry["position"]
                 self.chosen[names][index][member] = True
-                self.chunks[names][index]["choice"][member] = entry["choice"][member]
+                self.chunks[names][index]["condition"][member] = entry["condition"][member]
+                effect = entry["effects"][int(entry["condition"][member])]
+                support = self.folding(effect, torch.tensor([member], device=self.co.device))
+                folding = None if support is None else (effect.fold_to, support[0].nonzero().flatten())
                 changes = [(part.name, part.index[member].to(self.co.device) if part.axis == 0 else None,
-                            part.index[member].to(self.co.device) if part.axis == 1 else None) for part in structure.parts]
-                total += self.update(changes)
+                            part.index[member].to(self.co.device) if part.axis == 1 else None) for part in entry["parts"]]
+                total += self.update(changes, folding)
             elif pointer < len(values):
                 # Below the current structural minimum, scalar additions cannot improve a structure's ratio.
                 end = int(torch.searchsorted(values, values.new_tensor(ratio), right=True))
@@ -183,6 +246,7 @@ class Ranking:
                     name = scalars[source]
                     rows, cols = block[owners == source].T.to(self.co.device)
                     live = self.modules[name].active[rows, cols]
+                    live &= ~((cols == self.modules[name].active.shape[1] - 1) & self.reserved_bias[name][rows])
                     rows, cols = rows[live], cols[live]
                     names, index, _ = self.scalars[name]
                     self.chosen[names][index][rows, cols] = True
@@ -190,7 +254,10 @@ class Ranking:
                 total += self.update(changes)
                 pointer = end
             else:
-                break
+                values, sources, positions = self.weights(quota - total)
+                pointer = 0
+                if not len(values):
+                    break
         return self.chunks, self.chosen
 
 
@@ -199,36 +266,44 @@ class JointSubmodular:
 
     def __init__(self, problem, branch):
         validate(branch, curvatures=("kfac",))
-        if branch.options.pricing != "additive":
-            raise ValueError("joint_submodular uses pricing=additive")
+        if branch.moduel_damage not in {"sum", "constraint"}:
+            raise ValueError("joint_submodular needs moduel_damage=sum|constraint")
         self.branch, self.options = branch, branch.options
         self.co = Coefficients(problem, branch, cleanup=self.cleanup)
 
     def structures(self, unit):
-        return self.co.structures(unit[1], nested=True) if self.branch.unit != "weight" else []
+        return (self.co.structures(unit[1], nested=True, constrain_key_bias=self.branch.moduel_damage == "sum")
+                if self.branch.unit != "weight" else [])
 
-    def prune(self, group, store, quota, history):
+    def substep(self, group, store, quota, history):
+        """One substep: score, select deletions, then compensate and clean up each changed solve unit."""
         if not group:
             return 0
         co = self.co
         modules, metrics = {}, {}
+        structures = {unit[0]: self.structures(unit) for unit in group}
+        constraint_costs = {} if self.branch.moduel_damage == "constraint" else None
         for names, _ in group:
             metric = co.metric(store, names, inverses=True)
             modules.update({name: Remaining(co, name, metric) for name in names})
+            if constraint_costs is not None:
+                constraint_costs[names] = [torch.stack([
+                    co.constraint_costs(structures[names][index].conditions[condition], metric).clamp_min(0).to(
+                        device=co.device, dtype=torch.float64) for index, condition in alternatives])
+                    for alternatives in condition_groups(structures[names])]
             if len(group) == 1:
                 metrics[names] = metric
         del metric
-        structures = {unit[0]: self.structures(unit) for unit in group}
-        ranking = Ranking(co, group, modules, structures)
-        chunks, chosen = ranking.select(quota)
+        ranking = Ranking(co, group, modules, structures, constraint_costs)
+        chunks, chosen = ranking.deletion_substep(quota)
         del ranking, modules
         cuts = 0
         for unit in group:
             metric = metrics[unit[0]] if unit[0] in metrics else co.metric(store, unit[0], inverses=True)
-            cuts += co.apply(unit, chunks[unit[0]], chosen[unit[0]], structures[unit[0]], metric, history)
+            cuts += co.compensate_and_cleanup(unit, chunks[unit[0]], chosen[unit[0]], structures[unit[0]], metric, history)
         return cuts
 
     @trusted
     @torch.no_grad()
     def propose(self, problem, target, index, progress):
-        return self.co.step(target, self.prune, progress)
+        return self.co.step(target, self.substep, progress)

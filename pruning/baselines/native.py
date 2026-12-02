@@ -261,7 +261,7 @@ def berman_command(cfg, repo, python, output):
     config.paths.results_dir = str(output)
     config.pruning.pruning_scheme = cfg.branch.options.scheme
     config.pruning.sweep.end = targets(cfg.schedule)[-1]
-    config.pruning.sweep.step = (cfg.schedule.step_size if cfg.schedule.mode == "progressive" else
+    config.pruning.sweep.step = (cfg.schedule.step_size if cfg.schedule.mode == "multi_step" else
                                  cfg.schedule.target or 1.)
     config.training.num_workers = 0
     config.plots.save_plots = False
@@ -339,7 +339,7 @@ def run_paper(cfg, run):
     if cfg.protocol.save_model:
         env.update(PRUNING_CHECKPOINT_DIR=str(run.path / "checkpoints"),
                    PRUNING_CHECKPOINT_TARGET=str(cfg.schedule.target))
-    with recorder.proposal(0, cfg.schedule.target) as record:
+    with recorder.step(0, cfg.schedule.target) as record:
         if program == "berman":
             command, checksum = berman_command(cfg, repo, python, directory / "results")
             recorder.result["checkpoint_sha256"] = checksum

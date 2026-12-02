@@ -2,6 +2,5 @@ defaults:
 - /settings@_here_: default
 - _self_
 name: joint_submodular
-rounds: 4
-options:
-  pricing: additive
+substeps: 4
+moduel_damage: sum

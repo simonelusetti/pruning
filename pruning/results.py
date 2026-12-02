@@ -11,17 +11,17 @@ from pruning.baselines.result_artifacts import write_json
 class Recorder:
     def __init__(self, run, metadata):
         self.run = run
-        self.result = {"result_schema": 7, "status": "running", **metadata,
-                       "curve": [], "runs": []}
+        self.result = {"result_schema": 8, "status": "running", **metadata,
+                       "curve": [], "steps": []}
         self.active = None
 
     def write(self):
         write_json(self.run.path / "result.json", self.result)
 
     @contextmanager
-    def proposal(self, index, target, *, rollback=lambda: None):
+    def step(self, index, target, *, rollback=lambda: None):
         self.active = {"step": index + 1, "target_sparsity": target, "status": "running"}
-        self.result["runs"].append(self.active)
+        self.result["steps"].append(self.active)
         self.write()
         started = time.perf_counter()
         try:
@@ -47,7 +47,7 @@ class Recorder:
 
     def progress(self, completed, history, seconds):
         if self.active is not None:
-            self.active.update(completed_layers=completed, layers=history, seconds=seconds)
+            self.active.update(completed_module_updates=completed, module_updates=history, seconds=seconds)
             self.write()
 
     def finish(self, reason, accepted=None):

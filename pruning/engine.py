@@ -7,7 +7,7 @@ from pruning.profiling import measure_problem
 
 
 def targets(schedule):
-    if schedule.mode == "target" or schedule.target == 0:
+    if schedule.mode == "single_step" or schedule.target == 0:
         return [schedule.target]
     count = min(math.ceil(schedule.target / schedule.step_size), schedule.max_steps)
     return [round(min(index * schedule.step_size, schedule.target), 10) for index in range(1, count + 1)]
@@ -17,10 +17,10 @@ def advance(problem, method, target, index, cfg, recorder):
     before = previous = problem.remaining()
     details, stop, moves = None, None, 0
     incremental = getattr(method, "incremental", False)
-    recorder.active["first_proposal_index"] = index
+    recorder.active["first_solver_call"] = index
     while index < cfg.schedule.max_steps:
         state = problem.snapshot() if incremental and moves else None
-        recorder.active["last_proposal_index"] = index
+        recorder.active["last_solver_call"] = index
         recorder.active.update(problem.prepare(index))
         result = method.propose(problem, target, index, recorder.progress)
         index += 1
@@ -81,19 +81,19 @@ def run_path(problem, method, cfg, recorder):
     if protocol.save_model:
         recorder.checkpoint(problem, accepted)
     recorder.record(accepted)
-    reason, proposal_index = "target_reached", 0
+    reason, solver_calls = "target_reached", 0
     for target in targets(schedule):
         if denominator - problem.remaining() >= math.ceil(target * denominator):
             continue
-        if proposal_index >= schedule.max_steps:
+        if solver_calls >= schedule.max_steps:
             reason = "max_steps"
             break
-        index = len(recorder.result["runs"])
+        index = len(recorder.result["steps"])
         before = accepted_state
-        with recorder.proposal(index, target, rollback=lambda: problem.restore(before)) as active:
+        with recorder.step(index, target, rollback=lambda: problem.restore(before)) as active:
             active["starting_removed_percent"] = 100 * (denominator - problem.remaining()) / denominator
             started = time.perf_counter()
-            details, proposal_index, stop = advance(problem, method, target, proposal_index, cfg, recorder)
+            details, solver_calls, stop = advance(problem, method, target, solver_calls, cfg, recorder)
             if details is None:
                 problem.restore(before)
                 active["status"], reason = "no_candidates", stop
@@ -116,7 +116,7 @@ def run_path(problem, method, cfg, recorder):
                    "admissible": passed if cfg.validation else None, "seconds": pruning_seconds,
                    "selection_seconds": selection_seconds, "heldout_seconds": time.perf_counter() - measured,
                    "total_seconds": time.perf_counter() - started,
-                   **{key: value for key, value in details.items() if key != "layers"}}
+                   **{key: value for key, value in details.items() if key != "module_updates"}}
             for prefix, statistics in (("heldout", reporting), ("selection", validation)):
                 if statistics is not None:
                     row.update({f"{prefix}_{key}": value for key, value in statistics.items()})
@@ -137,7 +137,7 @@ def run_path(problem, method, cfg, recorder):
                 reason = stop
                 break
     if reason == "target_reached" and denominator - problem.remaining() < math.ceil(schedule.target * denominator):
-        reason = "max_steps" if proposal_index >= schedule.max_steps else "target_not_reached"
+        reason = "max_steps" if solver_calls >= schedule.max_steps else "target_not_reached"
     if "heldout_loss" not in accepted:
         reporting = loss_change(problem.losses("reporting"), reporting_reference)
         accepted.update({f"heldout_{key}": value for key, value in reporting.items()})

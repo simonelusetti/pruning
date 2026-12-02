@@ -3,5 +3,5 @@ options:
   percdamp: 0.01
   blocksize: 128
 label: flap
-execution: target
+execution: single_step
 sparsity: 0.2

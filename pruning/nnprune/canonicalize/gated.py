@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import torch
+from pruning.nnprune.structures import gated_structure
 
 
 @dataclass(frozen=True)
@@ -16,13 +17,14 @@ class GatedGroup:
 
 
 def gated_dead(gate, up, down):
-    return gate.eq(0).all(1) | up.eq(0).all(1) | down.eq(0).all(0)
+    parameters = {"gate": (gate, None), "up": (up, None), "down": (down, None)}
+    return gated_structure(parameters, tuple(parameters)).satisfied(parameters)
 
 
 @torch.no_grad()
 def canonicalize_gated(gate, up, down):
-    dead = gated_dead(gate, up, down)
-    gate[dead] = 0
-    up[dead] = 0
-    down[:, dead] = 0
+    parameters = {"gate": (gate, None), "up": (up, None), "down": (down, None)}
+    structure = gated_structure(parameters, tuple(parameters))
+    dead = structure.satisfied(parameters)
+    structure.apply(parameters, dead.nonzero().flatten())
     return dead
