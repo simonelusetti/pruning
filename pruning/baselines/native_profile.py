@@ -16,6 +16,12 @@ from pruning.profiling import measure_model
 
 def main():
     program, script, *arguments = sys.argv[1:]
+    if "PRUNING_INFERENCE" in os.environ:
+        from pruning.baselines.native_reference import measure_reference
+        settings = json.loads(os.environ["PRUNING_INFERENCE"])
+        inputs = torch.load(os.environ["PRUNING_INFERENCE_INPUT"], map_location="cpu")
+        reference = measure_reference(os.environ["PRUNING_REFERENCE_MODEL"], inputs, settings)
+        Path(os.environ["PRUNING_REFERENCE_OUTPUT"]).write_text(json.dumps(reference))
     found = []
     functions = {"wanda": ("lib.eval", "eval_ppl", 1), "flap": ("lib.eval", "eval_ppl", 0),
                  "llm_pruner": ("LLMPruner.evaluator.ppl", "PPLMetric", 0),
@@ -44,8 +50,6 @@ def main():
         save_model(model, os.environ["PRUNING_CHECKPOINT_DIR"], 1,
                    metadata={"program": program, "target_sparsity": float(os.environ["PRUNING_CHECKPOINT_TARGET"])})
     if "PRUNING_INFERENCE" in os.environ:
-        settings = json.loads(os.environ["PRUNING_INFERENCE"])
-        inputs = torch.load(os.environ["PRUNING_INFERENCE_INPUT"], map_location="cpu")
         measurement = measure_model(model, (inputs,), {"use_cache": False}, "cuda:0",
                                     settings["compaction"], settings["profiling"])
         Path(os.environ["PRUNING_INFERENCE_OUTPUT"]).write_text(json.dumps(measurement))

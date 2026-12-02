@@ -82,9 +82,15 @@ def load_runs(store: Path, setting: str, *, include_running=False):
                 config.get("protocol", {}).pop("save_model", None)
                 if config.get("branch", {}).get("name") == "native":
                     config.pop("sampling", None)  # the authors' programs use their own published calibration
-                dense = next((row["inference"] for row in result["curve"] if row.get("target_sparsity") == 0
-                              and row.get("inference", {}).get("status") == "ok"), None)
+                native_language = branch.name == "native" and branch.options.program != "berman"
+                dense = result.get("bare_inference") if native_language else next(
+                    (row["inference"] for row in result["curve"] if row.get("target_sparsity") == 0
+                     and row.get("inference", {}).get("status") == "ok"), None)
+                if dense is not None and dense.get("status") != "ok":
+                    dense = None
                 for row in result["curve"]:
+                    if native_language:
+                        row = {**row, "_native_language": True}
                     if dense is not None:
                         row = {**row, "_dense_inference": dense}
                     oneshot.setdefault(re.sub(r" · target [0-9.]+%", " · one-shot", name), []).append(
@@ -198,6 +204,7 @@ def plot(runs, output: Path, title: str, metric="removed"):
     references = {}
     for _, result in runs.values():
         dense = [row["inference"] for row in result["curve"] if row.get("target_sparsity") == 0
+                 and not row.get("_native_language")
                  and row.get("inference", {}).get("status") == "ok"]
         dense += [row["_dense_inference"] for row in result["curve"] if "_dense_inference" in row]
         dense += [result.get("inference", {}).get("dense", {})]

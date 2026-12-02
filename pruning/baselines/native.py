@@ -356,7 +356,9 @@ def run_paper(cfg, run):
                 tokens = directory / "inference_inputs.pt"
                 torch.save(ids, tokens)
                 env.update(PRUNING_INFERENCE_INPUT=str(tokens),
-                           PRUNING_INFERENCE_OUTPUT=str(directory / "inference.json"))
+                           PRUNING_INFERENCE_OUTPUT=str(directory / "inference.json"),
+                           PRUNING_REFERENCE_MODEL=spec["model"],
+                           PRUNING_REFERENCE_OUTPUT=str(directory / "bare_inference.json"))
             if "PRUNING_INFERENCE" in env or cfg.protocol.save_model:
                 command = [command[0], str(Path(__file__).with_name("native_profile.py")), program, *command[1:]]
         record.update(command=command, stdout=str(directory / "stdout.log"))
@@ -385,6 +387,8 @@ def run_paper(cfg, run):
                                  total_removed(program, spec["model"], cfg.schedule.target, text))
             if (directory / "inference.json").exists():
                 row["inference"] = json.loads((directory / "inference.json").read_text())
+            if (directory / "bare_inference.json").exists():
+                recorder.result["bare_inference"] = json.loads((directory / "bare_inference.json").read_text())
             if cfg.protocol.save_model:
                 row["model_artifact"] = "checkpoints/point_000001.pt"
             recorder.record(row)
