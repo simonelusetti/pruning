@@ -1,0 +1,24 @@
+name: pruning
+candidates: weights
+scope: global
+module_curvature: false
+embedding_head: true
+factor_backend: memory
+moduel_damage: sum
+constraint_patterns: attention
+substeps: 1
+substep_curvature: false
+options:
+  cg_rtol: 1.0e-06
+  cg_max_iterations: 10000
+  cg_stop: residual
+estimation:
+  'n': ${oc.select:benchmark.fisher_n,null}
+  seed: ${oc.select:benchmark.fisher_seed,42}
+  batch: 16
+  likelihood: auto
+  variance: 1.0
+  a_damping: 0.01
+  b_damping: 0.01
+  dtype: float64
+  causal: ${oc.select:benchmark.causal,false}

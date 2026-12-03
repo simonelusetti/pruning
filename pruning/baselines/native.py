@@ -24,7 +24,7 @@ from pruning.engine import targets
 from pruning.evaluation import loss_change
 from pruning.results import Recorder
 
-COMPAT = Path(__file__).resolve().parent / "compat"
+COMPAT = ROOT / "pruning" / "compat" / "native"
 EVALUATE = Path(__file__).resolve().parent / "native_eval.py"
 NUMBER = r"([0-9.eE+-]+|nan|inf)"
 # The programs' own perplexity reports, kept as a cross-check on our evaluation of their outputs.
@@ -327,10 +327,7 @@ def run_paper(cfg, run):
     seed = spec["seed"] if cfg.protocol.seed is None else cfg.protocol.seed
     env.update(FDIST_SEED=str(seed), FDIST_WORKERS="1")
     recorder = Recorder(run, {**metadata, "benchmark": cfg.benchmark.name, "method": program,
-                             "label": f"native_{program} · paper", "device": cfg.runtime.device,
-                             "schedule": OmegaConf.to_container(cfg.schedule, resolve=True), "validation": False,
-                             "compaction": OmegaConf.to_container(cfg.compaction, resolve=True),
-                             "profiling": OmegaConf.to_container(cfg.profiling, resolve=True),
+                             "label": f"native_{program} · paper",
                              "protocol": {"mode": "paper", "seed": seed, "save_model": cfg.protocol.save_model,
                                           "reference": spec["reference"],
                                           "evaluation": spec["evaluation"]}, "recovery": spec.get("recovery", "none")})

@@ -14,37 +14,16 @@ def targets(schedule):
 
 
 def advance(problem, method, target, index, cfg, recorder):
-    before = previous = problem.remaining()
-    details, stop, moves = None, None, 0
-    incremental = getattr(method, "incremental", False)
-    recorder.active["first_solver_call"] = index
-    while index < cfg.schedule.max_steps:
-        state = problem.snapshot() if incremental and moves else None
-        recorder.active["last_solver_call"] = index
-        recorder.active.update(problem.prepare(index))
-        result = method.propose(problem, target, index, recorder.progress)
-        index += 1
-        if result is None:
-            if state is not None:
-                problem.restore(state)
-            stop = "candidate_exhaustion"
-            break
-        details, moves = result, moves + 1
-        remaining = problem.remaining()
-        if remaining >= previous:
-            stop = "no_progress"
-            break
-        if not incremental or problem.total - remaining >= math.ceil(target * problem.total):
-            break
-        previous = remaining
-    else:
-        stop = "max_steps"
-    if details is not None and incremental:
-        details = {"moves": moves, "last_move": details, "new_removed": before - problem.remaining()}
-    return details, index, stop
+    before = problem.remaining()
+    recorder.active["first_solver_call"] = recorder.active["last_solver_call"] = index
+    recorder.active.update(problem.prepare(index))
+    result = method.propose(problem, target, index, recorder.progress)
+    stop = "candidate_exhaustion" if result is None else "no_progress" if problem.remaining() >= before else None
+    return result, index + 1, stop
 
 
 def run_path(problem, method, cfg, recorder):
+    """Prune fixed-shape state; evaluate compacted inference copies only at step boundaries."""
     protocol, schedule = cfg.protocol, cfg.schedule
     accepted_state = problem.snapshot()
     denominator, model_total = problem.total, problem.model_parameters()
@@ -59,11 +38,11 @@ def run_path(problem, method, cfg, recorder):
         """Held-out classification metrics, for problems that define them."""
         return {f"heldout_{key}": value for key, value in problem.metrics("reporting").items()} if hasattr(problem, "metrics") else {}
 
-    def cleaned(remaining):
-        """Removal after function-preserving cleanup, for methods whose path does not already chase it."""
-        if getattr(method, "cleanup", False) or not hasattr(problem, "cleanup_removed"):
+    def canonical_removal(remaining):
+        """Logical canonical removals; physical compaction is evaluated separately on an inference copy."""
+        if getattr(method, "canonicalization", False) or not hasattr(problem, "canonical_removed"):
             return {}
-        return {"canonical_removed_percent": 100 * (denominator - remaining + problem.cleanup_removed()) / denominator}
+        return {"canonical_removed_percent": 100 * (denominator - remaining + problem.canonical_removed()) / denominator}
 
     recorder.result.update(parameter_denominator=denominator, total_model_parameters=model_total,
                            selection={"enabled": cfg.validation, "rho": protocol.rho, "n_sigma": protocol.n_sigma,
@@ -71,7 +50,7 @@ def run_path(problem, method, cfg, recorder):
                            heldout=problem.split_metadata("reporting") | {
                                "reference_loss": float(reporting_reference.mean())})
     accepted = {"step": 0, "target_sparsity": 0., "removed_percent": 0., "frac_removed": 0.,
-                "model_removed_percent": model_removed(denominator), "k_eff": problem.remaining(), **cleaned(denominator),
+                "model_removed_percent": model_removed(denominator), "k_eff": problem.remaining(), **canonical_removal(denominator),
                 "inference": dense,
                 "accepted": True, "admissible": True if cfg.validation else None,
                 "heldout_loss": float(reporting_reference.mean()), "heldout_damage_percent": 0.,
@@ -112,7 +91,7 @@ def run_path(problem, method, cfg, recorder):
                    "target_reached": denominator - remaining >= math.ceil(target * denominator),
                    "k_eff": remaining, "removed_percent": 100 * (denominator - remaining) / denominator,
                    "frac_removed": (denominator - remaining) / denominator,
-                   "model_removed_percent": model_removed(remaining), **cleaned(remaining), "accepted": passed,
+                   "model_removed_percent": model_removed(remaining), **canonical_removal(remaining), "accepted": passed,
                    "admissible": passed if cfg.validation else None, "seconds": pruning_seconds,
                    "selection_seconds": selection_seconds, "heldout_seconds": time.perf_counter() - measured,
                    "total_seconds": time.perf_counter() - started,
@@ -147,5 +126,4 @@ def run_path(problem, method, cfg, recorder):
         if "model_artifact" not in accepted:
             recorder.checkpoint(problem, accepted)
         recorder.result["model_artifact"] = accepted["model_artifact"]
-    recorder.result["inference"] = {"dense": dense, "endpoint": accepted["inference"]}
     return recorder.finish(reason, accepted)

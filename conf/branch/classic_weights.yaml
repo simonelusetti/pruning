@@ -1,6 +1,0 @@
-defaults:
-- classic
-- _self_
-options:
-  weights: true
-label: classic_weights

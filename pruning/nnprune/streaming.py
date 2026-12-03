@@ -26,32 +26,29 @@ class Store:
 
 
 def kth(chunks, rank, *, chunk_size=8_000_000):
-    """Smallest threshold whose weighted count of finite values reaches `rank`.
+    """Smallest threshold whose count of finite values reaches `rank`.
 
-    `chunks()` yields (values, weights or None) pairs and is called once per radix pass, so the scores can
+    `chunks()` yields score tensors and is called once per radix pass, so the scores can
     live on disk; the histogram lives on the device of the first chunk. Float64 bits become order-preserving
     unsigned keys: positives flip the sign bit, negatives flip all."""
     prefix, sign, device = 0, -(1 << 63), None
     for shift in range(56, -1, -8):
         histogram = None
-        for values, weights in chunks():
+        for values in chunks():
             device = device or values.device
-            histogram = torch.zeros(256, dtype=torch.float64, device=device) if histogram is None else histogram
-            values = values.flatten()
-            weights = torch.ones_like(values, dtype=torch.float64) if weights is None else weights.flatten()
-            for value, weight in zip(values.split(chunk_size), weights.split(chunk_size)):
+            histogram = torch.zeros(256, dtype=torch.int64, device=device) if histogram is None else histogram
+            for value in values.flatten().split(chunk_size):
                 bits = value.to(device=device, dtype=torch.float64).view(torch.int64)
                 keys = bits ^ ((bits >> 63) | sign)
                 eligible = value.to(device).isfinite()
                 if shift < 56:
                     eligible &= ((keys >> (shift + 8)) & ((1 << (56 - shift)) - 1)) == (prefix >> (shift + 8))
-                histogram += torch.bincount((keys[eligible] >> shift) & 255,
-                                            weights=weight.to(device=device, dtype=torch.float64)[eligible], minlength=256)
-        cumulative = (histogram if histogram is not None else torch.zeros(256, dtype=torch.float64)).cumsum(0)
-        if rank > float(cumulative[-1]):
+                histogram += torch.bincount((keys[eligible] >> shift) & 255, minlength=256)
+        cumulative = (histogram if histogram is not None else torch.zeros(256, dtype=torch.int64)).cumsum(0)
+        if rank > int(cumulative[-1]):
             raise ValueError("Requested removal exceeds the eligible candidates")
         bucket = int(torch.searchsorted(cumulative, cumulative.new_tensor(rank)))
-        rank -= float(cumulative[bucket - 1]) if bucket else 0.
+        rank -= int(cumulative[bucket - 1]) if bucket else 0
         prefix |= bucket << shift
     key = prefix - (1 << 64) if prefix >= 1 << 63 else prefix
     return float(torch.tensor(key ^ sign if key < 0 else ~key, dtype=torch.int64).view(torch.float64))

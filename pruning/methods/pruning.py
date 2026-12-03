@@ -4,7 +4,7 @@ from __future__ import annotations
 import heapq
 import math
 import torch
-from pruning.methods.kfac import Coefficients, trusted, validate
+from pruning.methods.kfac import Coefficients, validate
 from pruning.models.base import full
 from pruning.nnprune.streaming import kth
 from pruning.nnprune.structures import condition_groups
@@ -93,7 +93,7 @@ class Ranking:
         self.chunks, self.chosen, self.scalars = {}, {}, {}
         for names, _ in group:
             chunks, chosen = self.chunks[names], self.chosen[names] = [], []
-            if co.branch.unit != "neuron":
+            if co.branch.candidates != "structure":
                 for name in names:
                     module = self.modules[name]
                     self.scalars[name] = names, len(chunks), co.candidates(name).to(co.device) & module.counted[:, :module.price.shape[1]]
@@ -247,7 +247,7 @@ class Ranking:
         finite = sum(int(allowed.sum()) for allowed in allowed_now.values())
         def scores():
             for name, allowed in allowed_now.items():
-                yield self.modules[name].price.masked_fill(~allowed, torch.inf), None
+                yield self.modules[name].price.masked_fill(~allowed, torch.inf)
         threshold = kth(scores, min(quota, finite)) if finite and quota else -math.inf
         values, sources, positions = [], [], []
         for source, (name, allowed) in enumerate(allowed_now.items()):
@@ -324,29 +324,51 @@ class Ranking:
         return self.chunks, self.chosen, self.rewrites
 
 
-class JointSubmodular:
-    cleanup = True
+class Pruner:
 
     def __init__(self, problem, branch):
-        validate(branch, curvatures=("kfac",))
+        validate(branch)
         if branch.moduel_damage not in {"sum", "constraint"}:
-            raise ValueError("joint_submodular needs moduel_damage=sum|constraint")
+            raise ValueError("moduel_damage must be sum or constraint")
         if branch.get("constraint_patterns", "basic") not in {"basic", "attention"}:
             raise ValueError("constraint_patterns is basic or attention")
-        self.branch, self.options = branch, branch.options
-        self.co = Coefficients(problem, branch, cleanup=self.cleanup)
-        self.extended = branch.moduel_damage == "constraint" and branch.get("constraint_patterns", "basic") == "attention"
+        self.branch = branch
+        self.canonicalization = branch.candidates != "weights"
+        self.co = Coefficients(problem, branch, canonicalization=self.canonicalization)
+        self.extended = self.canonicalization and branch.moduel_damage == "constraint" and branch.get("constraint_patterns", "basic") == "attention"
         if self.extended:
             problem.extra["attention_constraints"] = True
 
     def structures(self, unit):
         return (self.co.structures(unit[1], nested=True, constrain_key_bias=self.branch.moduel_damage == "sum")
-                if self.branch.unit != "weight" else [])
+                if self.branch.candidates != "weights" else [])
+
+    def weight_substep(self, group, store, quota, history):
+        """One substep: score candidates, select deletions by one quota threshold, then compensate and clean up."""
+        co, device, metrics = self.co, self.co.problem.device, {}
+        for unit in group:
+            name, = unit[0]
+            metric = co.metric(store, unit[0], inverses=True)
+            value = co.value(name)
+            store[("cost", name)] = co.parameter_costs(name, metric, value).masked_fill(
+                ~(co.candidates(name) & value.ne(0)), torch.inf)
+            if len(group) == 1:
+                metrics[name] = metric
+        threshold = kth(lambda: (store.get(("cost", unit[0][0]), device) for unit in group), quota) if quota else -torch.inf
+        for unit in group:
+            name, = unit[0]
+            metric = metrics[name] if name in metrics else co.metric(store, unit[0], inverses=True)
+            chosen = store.get(("cost", name), device) <= threshold
+            co.compensate_and_cleanup(unit, [{"name": name}], [chosen], [], metric, history)
+        return 0
+
 
     def substep(self, group, store, quota, history):
         """One substep: score, select deletions, then compensate and clean up each changed solve unit."""
         if not group:
             return 0
+        if self.branch.candidates == "weights":
+            return self.weight_substep(group, store, quota, history)
         co = self.co
         modules, metrics = {}, {}
         rewrites = []
@@ -360,7 +382,7 @@ class JointSubmodular:
                     for rewrite in structure.candidates():
                         gain = rewrite.reward(parameters, co.initial)
                         if gain > 0:
-                            price = float(rewrite.condition.damage(parameters, metric, self.branch.compensation == "full"))
+                            price = float(rewrite.condition.damage(parameters, metric))
                             if math.isfinite(price):
                                 rewrites.append((names, rewrite.cpu(), price, gain))
             metric = co.metric(store, names, inverses=True)
@@ -390,7 +412,6 @@ class JointSubmodular:
             cuts += co.compensate_and_cleanup(unit, chunks[unit[0]], chosen[unit[0]], structures[unit[0]], metric, history)
         return cuts
 
-    @trusted
     @torch.no_grad()
     def propose(self, problem, target, index, progress):
         before = problem.remaining()

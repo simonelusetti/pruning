@@ -4,7 +4,6 @@ import functools
 import math
 import torch
 from torch.utils.checkpoint import checkpoint as recompute
-from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 from pruning.nnprune.vocabulary import VocabularyModule, VocabularyStatistics, VocabularyCurvature
 
@@ -14,30 +13,21 @@ class StopForward(Exception):
 
 
 def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_tokens=None,
-                      a_batch_size=None, b_batch_size=None, weights=None, checkpoint=()):
+                      a_batch_size=None, b_batch_size=None, checkpoint=()):
     """Damped affine K-FAC blocks (A over inputs with a bias column, B over sampled output scores).
 
-    Optional nonnegative per-example `weights` (one per input row, with B estimated on the same inputs) reweight
-    every example's contribution to both factors. The `checkpoint` modules (decoder layers of a Hugging Face model) are
-    recomputed in the B backward instead of storing their activations; the factors are unchanged."""
-    statistics, handles, batch_shape, phase, scale, forwarding, seen = {}, [], None, None, None, False, set()
-    if weights is not None and b_inputs is not None:
-        raise ValueError("example weights need A and B estimated on the same inputs")
+    Decoder-layer checkpointing recomputes activations during backward without changing the factors."""
+    statistics, handles, batch_shape, phase, forwarding, seen = {}, [], None, None, False, set()
     # When B sees exactly the A inputs, the B forward also collects A and the separate A pass is skipped.
     shared = max_b_tokens is None and (b_inputs is None or (b_inputs.shape == inputs.shape and torch.equal(b_inputs, inputs)))
     b_inputs = inputs if b_inputs is None else b_inputs
-    weights = torch.ones(len(inputs), device=inputs.device) if weights is None else weights
     dtype = getattr(torch, settings.dtype)
     vocabulary = {name: VocabularyStatistics(module, dtype) for name, module in modules.items()
                   if isinstance(module, VocabularyModule)}
     observations = len(modules) - len(vocabulary) + sum(len(module.roles()) for module in modules.values()
                                                      if isinstance(module, VocabularyModule))
 
-    def weighted(values):
-        return values * scale.reshape(-1, *([1] * (values.ndim - 1))).to(values)
-
     def sampled(gradient, count):
-        gradient = weighted(gradient)
         if settings.causal:
             gradient = gradient.reshape(*batch_shape, -1)[:, :-1]
             if max_b_tokens is not None:
@@ -53,7 +43,7 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
             def capture_vocabulary(_module, args, output, key=name, use=role):
                 stats = vocabulary[key]
                 if phase == "a" or (shared and forwarding):
-                    stats.input(use, args[0], scale)
+                    stats.input(use, args[0])
                 if phase == "a":
                     seen.add((key, use))
                     if len(seen) == observations:
@@ -82,7 +72,7 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
                 values = args[0].detach().to(dtype)
                 if bias:
                     values = torch.cat((values, values.new_ones((*values.shape[:-1], 1))), -1)
-                values = weighted(values).reshape(-1, values.shape[-1])
+                values = values.reshape(-1, values.shape[-1])
                 statistics[key][0].addmm_(values.T, values)
                 statistics[key][2] += len(values)
             if phase == "a":
@@ -101,7 +91,7 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
     try:
         phase = "a"
         with torch.no_grad():
-            for x, scale in DataLoader(TensorDataset(inputs, weights.sqrt()), batch_size=a_batch_size or settings.batch) if not shared else ():
+            for (x,) in DataLoader(TensorDataset(inputs), batch_size=a_batch_size or settings.batch) if not shared else ():
                 seen.clear()
                 try:
                     model(x)
@@ -111,8 +101,7 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
         for layer in checkpoint:
             layer.forward = functools.partial(recompute, layer.forward, use_reentrant=False)
         with torch.enable_grad():
-            b_weights = weights if b_inputs is inputs else torch.ones(len(b_inputs), device=b_inputs.device)
-            for x, scale in DataLoader(TensorDataset(b_inputs, b_weights.sqrt()), batch_size=b_batch_size or settings.batch):
+            for (x,) in DataLoader(TensorDataset(b_inputs), batch_size=b_batch_size or settings.batch):
                 counts = [values[3] for values in statistics.values()] + [data[3] for stats in vocabulary.values()
                                                                         for data in stats.data.values()]
                 if max_b_tokens is not None and min(counts) >= max_b_tokens:
@@ -158,17 +147,6 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
         factors[name] = a, b
     factors.update({name: stats.factors(settings) for name, stats in vocabulary.items()})
     return factors
-
-
-def example_kl(reference, output, settings):
-    """Per-example KL(p_reference || p_output) between two models' outputs under the configured likelihood."""
-    if settings.likelihood == "gaussian":
-        return .5 * (output - reference).square().reshape(len(output), -1).sum(1) / settings.variance
-    if output[:1].numel() == 1 or settings.likelihood == "bernoulli":
-        p, q = reference.sigmoid().clamp(1e-12, 1 - 1e-12), output.sigmoid().clamp(1e-12, 1 - 1e-12)
-        return (p * (p / q).log() + (1 - p) * ((1 - p) / (1 - q)).log()).reshape(len(output), -1).sum(1)
-    log_p, log_q = reference.log_softmax(-1), output.log_softmax(-1)
-    return (log_p.exp() * (log_p - log_q)).sum(-1).reshape(len(output), -1).sum(1)
 
 
 def inverse(matrix, keep=None):

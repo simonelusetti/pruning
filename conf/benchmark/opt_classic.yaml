@@ -1,9 +1,0 @@
-defaults:
-- opt
-- _self_
-selection_dataset: wikitext2
-selection_offset: 2
-candidate_offset: 0
-reporting_dataset: wikitext2_test
-evaluation_tokens: 32768
-reporting_every: 0

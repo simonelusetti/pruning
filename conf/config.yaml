@@ -1,7 +1,7 @@
 defaults:
 - sampling: default
 - benchmark: berman
-- branch: singular
+- branch: pruning
 - protocol: default
 - schedule: default
 - runtime: default
@@ -9,6 +9,8 @@ defaults:
 - profiling: default
 - _self_
 validation: ${oc.select:protocol.validation,true}
+hydra:
+  searchpath: [pkg://pruning.compat.conf]
 forge:
   store: null
   on_finish: [python3, pruning/plot_results.py]

@@ -1,5 +1,4 @@
 validation: ${oc.select:benchmark.validation,true}
-candidate_selection: loss
 rho: ${oc.select:benchmark.rho,0.05}
 n_sigma: 2.0
 save_model: true

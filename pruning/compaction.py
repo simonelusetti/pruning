@@ -1,4 +1,4 @@
-"""Inference representations. Backends change storage and execution, never the pruning decisions."""
+"""Physical inference representations, applied to canonicalized copies rather than pruning state."""
 from __future__ import annotations
 
 import copy
@@ -11,9 +11,12 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from pruning.nnprune.canonicalize.mlp import canonicalize_linear_chain
+from pruning.nnprune.network import independent_linears, linear_pairs
+from pruning.nnprune import network
+from pruning import attention_compaction
 
-IMPLEMENTATION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
+IMPLEMENTATION = hashlib.sha256(Path(__file__).read_bytes() + Path(network.__file__).read_bytes()
+                                + attention_compaction.IMPLEMENTATION.encode()).hexdigest()[:16]
 
 
 def tensor_storage(tensor):
@@ -64,9 +67,7 @@ def shrink_linear(module, keep, dim):
 
 
 @torch.no_grad()
-def compact_chain(container, indices, activations=None):
-    activations = activations or [torch.relu] * (len(indices) - 1)
-    canonicalize_linear_chain([container[index] for index in indices], activations)
+def compact_chain(container, indices):
     for first, second in zip(indices, indices[1:]):
         keep = ~container[second].weight.eq(0).all(0)
         if not keep.all():
@@ -79,25 +80,16 @@ def compact_chain(container, indices, activations=None):
 
 @torch.no_grad()
 def _slim_pass(model):
-    activations = (nn.ReLU, nn.Sigmoid, nn.Tanh, nn.GELU, nn.SiLU, nn.LeakyReLU, nn.Identity)
-    owners = Counter(id(parameter) for module in model.modules() for parameter in module.parameters(recurse=False))
-    uses = Counter(id(child) for module in model.modules() for child in module._modules.values() if child is not None)
-
-    def independent(*layers):
-        return all(type(layer) is nn.Linear and uses[id(layer)] <= 1 and
-                   all(owners[id(parameter)] == 1 for parameter in layer.parameters()) for layer in layers)
-
+    independent = independent_linears(model)
+    for modules, names, _ in list(linear_pairs(model, independent)):
+        compact_chain(modules, names)
     for block in list(model.modules()):
-        if isinstance(block, nn.Sequential):
-            layers = block._modules
-            keys = list(layers)
-            for left, middle, right in zip(keys, keys[1:], keys[2:]):
-                if independent(layers[left], layers[right]) and isinstance(layers[middle], activations):
-                    compact_chain(layers, [left, right], [layers[middle]])
-        elif all(hasattr(block, key) for key in ("fc1", "fc2", "activation_fn")):
-            if independent(block.fc1, block.fc2):
-                compact_chain(block._modules, ["fc1", "fc2"], [block.activation_fn])
-        elif all(hasattr(block, key) for key in ("gate_proj", "up_proj", "down_proj", "act_fn")):
+        for name, child in list(block.named_children()):
+            output = getattr(child, "o_proj", getattr(child, "out_proj", None))
+            projections = [getattr(child, key, None) for key in ("q_proj", "k_proj", "v_proj")]
+            if independent(*projections, output):
+                block.add_module(name, attention_compaction.compact_attention(child))
+        if all(hasattr(block, key) for key in ("gate_proj", "up_proj", "down_proj", "act_fn")):
             gate, up, down = block.gate_proj, block.up_proj, block.down_proj
             if not independent(gate, up, down):
                 continue
@@ -112,7 +104,8 @@ def _slim_pass(model):
 
 
 def slim(model):
-    """Conservative MLP surgery to a fixed point; residual widths and attention coordinates are preserved."""
+    """Remove independent MLP and attention dimensions while preserving residual widths."""
+    model = attention_compaction.compact_attention(model)
     while True:
         before = sum(parameter.numel() for parameter in model.parameters())
         _slim_pass(model)
@@ -273,8 +266,10 @@ def inference_copy(model, device=None):
 
 
 def compact(model, settings, device):
+    """Lower a prepared inference copy into smaller modules and the selected weight storage format."""
     if settings.get("structural", True):
         model = slim(model)
     model, metadata = BACKENDS[settings["backend"]](model, device)
     return model.eval().requires_grad_(False), {"backend": settings["backend"],
-                                               "structural": settings.get("structural", True), **metadata}
+                                               "structural": settings.get("structural", True),
+                                               **attention_compaction.metadata(model), **metadata}

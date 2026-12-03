@@ -12,8 +12,11 @@ import torch
 
 from pruning.compaction import IMPLEMENTATION as COMPACTION_IMPLEMENTATION
 from pruning.compaction import compact, inference_copy, model_bytes, storage_bytes, tensor_storage
+from pruning.nnprune.canonicalize import canonicalize_model
+from pruning.nnprune.canonicalize import IMPLEMENTATION as CANONICALIZATION_IMPLEMENTATION
 
-IMPLEMENTATION = COMPACTION_IMPLEMENTATION + ":" + hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
+IMPLEMENTATION = ":".join((CANONICALIZATION_IMPLEMENTATION, COMPACTION_IMPLEMENTATION,
+                            hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]))
 
 
 def logits(output):
@@ -126,6 +129,7 @@ def profile(model, args, kwargs, device):
 
 @torch.no_grad()
 def measure_model(model, args, kwargs, device, compaction, settings):
+    """At a step boundary, canonicalize and compact a copy; preserve the bare model and all pruning state."""
     if not settings.get("enabled", True):
         return {"status": "disabled"}
     device = torch.device(device)
@@ -149,6 +153,8 @@ def measure_model(model, args, kwargs, device, compaction, settings):
                 copy.to(device=device, dtype=dtype)
                 reference = logits(copy(*args, **kwargs)).detach().cpu()
                 copy.cpu()
+                if compaction.get("structural", True):
+                    canonicalize_model(copy)
                 compiled, representation = compact(copy, compaction, device)
                 try:
                     compiled.to(device=device)
@@ -161,7 +167,8 @@ def measure_model(model, args, kwargs, device, compaction, settings):
                     error = float((actual - reference).abs().max())
                     verified = torch.allclose(actual, reference, rtol=rtol, atol=atol)
                     result.update({**representation, **measurements, "output_dtype": str(actual.dtype),
-                                   "attention_backend": getattr(getattr(copy, "config", None), "_attn_implementation", None),
+                                   "attention_backend": representation.get("attention_backend",
+                                       getattr(getattr(copy, "config", None), "_attn_implementation", None)),
                                    "verification": {"passed": verified, "max_absolute_error": error, "rtol": rtol, "atol": atol}})
                     if not verified:
                         raise ValueError(f"Compacted output differs from the pruned model: max absolute error {error:g}")

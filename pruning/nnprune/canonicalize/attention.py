@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import torch
-from pruning.nnprune.structures import attention_structures, canonicalize, head_rows, score_dims
+from pruning.nnprune.structures import attention_structures, canonicalize
 
 
 @dataclass(frozen=True)

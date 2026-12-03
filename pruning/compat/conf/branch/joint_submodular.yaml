@@ -1,0 +1,5 @@
+defaults:
+- pruning
+- _self_
+candidates: both
+substeps: 4

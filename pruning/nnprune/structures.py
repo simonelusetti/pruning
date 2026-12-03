@@ -116,7 +116,7 @@ class FixedCondition:
     """A concrete realization of a parameter identity, before its function-preserving rewrite."""
     assignments: tuple[Assignment, ...]
 
-    def damage(self, parameters, metric, compensate):
+    def damage(self, parameters, metric):
         total = next(iter(parameters.values())).new_zeros(())
         for assignment in self.assignments:
             value = parameters[assignment.name]
@@ -124,10 +124,10 @@ class FixedCondition:
             delta = assignment.value.to(value) - (value[index] if assignment.axis == 0 else value[:, index])
             a, b = metric.factors[assignment.name]
             if assignment.axis == 0:
-                weight = torch.linalg.inv(metric.inverses[assignment.name][1][index][:, index]) if compensate else b[index][:, index]
+                weight = torch.linalg.inv(metric.inverses[assignment.name][1][index][:, index])
                 total += .5 * ((weight @ delta) * (delta @ a)).sum()
             else:
-                weight = torch.linalg.inv(metric.inverses[assignment.name][0][index][:, index]) if compensate else a[index][:, index]
+                weight = torch.linalg.inv(metric.inverses[assignment.name][0][index][:, index])
                 total += .5 * ((b @ delta) * (delta @ weight)).sum()
         return total.clamp_min(0)
 

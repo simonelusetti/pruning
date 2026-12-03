@@ -6,33 +6,22 @@ import torch
 from omegaconf import OmegaConf
 from pruning.engine import run_path
 from pruning.results import Recorder
-from pruning.configuration import canonical_config
 
-OURS = {"joint", "joint_submodular", "singular"}
-SUPPORTED = {"mnist": {"classic", "joint", "berman", "reference"} | OURS,
-             "opt": {"classic", "sparsegpt", "wanda", "flap", "reference", "native"} | OURS,
-             "llama": {"reference", "native"} | OURS}
+SUPPORTED = {"mnist": {"pruning"}, "opt": {"pruning", "native"}, "llama": {"pruning", "native"}}
 
 
 def label(branch, *, language=False):
-    """Method name in plots: our methods and the reference controls are named by their settings."""
-    if branch.name in OURS:
-        parts = [branch.name, branch.scope, branch.unit, branch.curvature]
-        if language and branch.name in {"singular", "joint_submodular"} and branch.get("embedding_head", False):
+    """Method name in plots, including internal-method settings."""
+    if branch.name == "pruning":
+        parts = [branch.candidates, branch.scope]
+        if language and branch.embedding_head:
             parts += ["embedding/head"]
         parts += ["module curvature"] if branch.module_curvature else []
-        parts += [branch.objective] if branch.objective != "kl" else []
-        parts += ["uncompensated"] if branch.compensation == "none" else []
-        parts += ["labels"] if branch.damage_reference == "labels" else []
-        if branch.name == "joint_submodular":
+        if branch.candidates != "weights":
             parts += [f"{branch.moduel_damage} damage"]
         parts += [f"{branch.substeps} substeps"] if branch.get("substeps", 1) > 1 else []
         parts += ["substep curvature"] if branch.get("substep_curvature") else []
-        if branch.name == "joint" and (branch.options.update_pool != branch.options.pool or branch.options.lambda_u == 0):
-            parts += [f"{branch.options.update_pool} updates" + (" free" if branch.options.lambda_u == 0 else "")]
         return " · ".join(parts)
-    if branch.name == "reference":
-        return f"reference · {branch.options.score} · {branch.scope}"
     return branch.get("label", branch.name)
 
 
@@ -62,12 +51,12 @@ def validate(cfg):
     if method == "native":
         from pruning.baselines.specs import SPECS
         if schedule.mode == "multi_step" and not SPECS[cfg.branch.options.program].get("multi_step", False):
-            raise ValueError("This native launcher supports a single step from dense; use schedule=single_step or an internal method for multi-step pruning")
+            raise ValueError("This native launcher supports a single step from dense; use schedule=single_step")
     if not paper and (family not in SUPPORTED or method not in SUPPORTED[family]):
         raise ValueError(f"unsupported benchmark/method: {cfg.benchmark.name}/{method}")
     p, s = cfg.protocol, cfg.sampling
-    if p.rho < 0 or p.n_sigma < 0 or p.candidate_selection not in {"loss", "proxy"}:
-        raise ValueError("invalid validation margin or candidate selection")
+    if p.rho < 0 or p.n_sigma < 0:
+        raise ValueError("invalid validation margin")
     if p.reporting_every < 0 or s.refresh not in {"fixed", "estimate"}:
         raise ValueError("invalid reporting cadence or calibration refresh (fixed or estimate)")
     if family in {"opt", "llama"} and cfg.branch.get("estimation", {}).get("n") is not None:
@@ -78,8 +67,6 @@ def validate(cfg):
         raise ValueError("sequence contexts must contain at least two tokens")
     if s.heldout_sequences < 2 or (cfg.validation and s.selection_sequences < 2):
         raise ValueError("reporting and enabled selection checks need at least two sequences")
-    if method == "classic" and p.candidate_selection == "loss" and s.candidate_sequences < 2:
-        raise ValueError("loss-based candidate selection needs at least two sequences")
     if min(s.evaluation_batch_size, s.b_batch_size, s.activation_batch_size) < 1:
         raise ValueError("evaluation, activation, and B batch sizes must be positive")
 
@@ -93,32 +80,12 @@ def problem_for(cfg, options):
 
 
 def method_for(cfg, problem, options):
-    name, family = cfg.branch.name, cfg.benchmark.family
+    from pruning.methods.pruning import Pruner
     branch = OmegaConf.merge(OmegaConf.to_container(cfg.branch, resolve=True), {"options": options})
-    if name == "joint_submodular":
-        from pruning.methods.joint_submodular import JointSubmodular
-        return JointSubmodular(problem, branch)
-    if name == "singular":
-        from pruning.methods.singular import Singular
-        return Singular(problem, branch)
-    if name == "joint":
-        from pruning.methods.joint import Joint
-        return Joint(problem, branch)
-    if name == "reference":
-        from pruning.baselines.reference import ReferenceBaseline
-        return ReferenceBaseline(problem, branch)
-    if name == "berman":
-        from pruning.baselines.berman import Berman
-        return Berman(options)
-    if name == "classic":
-        from pruning.methods.classic import OptClassic, MnistClassic
-        return (OptClassic if family == "opt" else MnistClassic)(options, cfg.protocol)
-    from pruning.baselines.language import LanguageBaseline
-    return LanguageBaseline(name, options)
+    return Pruner(problem, branch)
 
 
 def run_experiment(cfg, run):
-    cfg = canonical_config(cfg)
     validate(cfg)
     if cfg.protocol.get("mode") == "paper":
         from pruning.baselines.native import run_paper
@@ -130,12 +97,7 @@ def run_experiment(cfg, run):
                  f"multi-step {100 * cfg.schedule.step_size:g}% to {100 * cfg.schedule.target:g}%")
     branch_label = label(cfg.branch, language=cfg.benchmark.family in {"opt", "llama"})
     metadata = {"benchmark": cfg.benchmark.name, "method": cfg.branch.name,
-                "label": f"{branch_label} · {execution} · " + ("validated" if cfg.validation else "unchecked"),
-                "device": cfg.runtime.device, "branch": OmegaConf.to_container(cfg.branch, resolve=True),
-                "schedule": OmegaConf.to_container(cfg.schedule, resolve=True), "validation": cfg.validation,
-                "compaction": OmegaConf.to_container(cfg.compaction, resolve=True),
-                "profiling": OmegaConf.to_container(cfg.profiling, resolve=True),
-                "protocol": OmegaConf.to_container(cfg.protocol, resolve=True)}
+                "label": f"{branch_label} · {execution} · " + ("validated" if cfg.validation else "unchecked")}
     if cfg.branch.name == "native":
         from pruning.baselines.native import NativeMethod, NativeProblem
         problem = NativeProblem(cfg, run)
@@ -146,16 +108,13 @@ def run_experiment(cfg, run):
         OmegaConf.to_container(cfg.branch.options, resolve=True))
     problem = problem_for(cfg, options)
     method = method_for(cfg, problem, options)
-    if cfg.branch.name in {"singular", "joint_submodular"}:
-        metadata["experiment_generation"] = "attention-constraints-v1"
-    if cfg.branch.name == "joint_submodular" and method.extended:
+    metadata["experiment_generation"] = "attention-constraints-v1"
+    if method.extended:
         metadata["constraint_implementation"] = "fixed-realizations-v1"
-    if cfg.branch.name in {"singular", "joint_submodular"} and method.cleanup:
+    if method.canonicalization:
         metadata["bias_bookkeeping"] = "folded-v1"
     if cfg.benchmark.family in {"opt", "llama"}:
-        metadata.update(model=cfg.benchmark.model, model_dtype=cfg.benchmark.dtype,
-                        sampling=OmegaConf.to_container(cfg.sampling, resolve=True),
-                        pruning_modules=list(problem.names), accounting_modules=list(problem.accounting_names))
+        metadata.update(pruning_modules=list(problem.names), accounting_modules=list(problem.accounting_names))
         if problem.vocabulary:
             metadata["vocabulary_curvature"] = {"approximation": "diagonal vocabulary; sum of role factors",
                                                 "blocks": list(problem.vocabulary), "cross_use_terms": False}

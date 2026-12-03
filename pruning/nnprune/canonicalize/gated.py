@@ -16,11 +16,6 @@ class GatedGroup:
         return self.gate, self.up, self.down
 
 
-def gated_dead(gate, up, down):
-    parameters = {"gate": (gate, None), "up": (up, None), "down": (down, None)}
-    return gated_structure(parameters, tuple(parameters)).satisfied(parameters)
-
-
 @torch.no_grad()
 def canonicalize_gated(gate, up, down):
     parameters = {"gate": (gate, None), "up": (up, None), "down": (down, None)}

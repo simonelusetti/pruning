@@ -6,17 +6,23 @@ from contextlib import contextmanager
 from pathlib import Path
 from pruning.checkpoints import save_model
 from pruning.baselines.result_artifacts import write_json
+from pruning.compat.results import result_payload
+
+
+def scalar_metrics(row):
+    return {key: float(value) for key, value in row.items()
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)}
 
 
 class Recorder:
     def __init__(self, run, metadata):
         self.run = run
-        self.result = {"result_schema": 8, "status": "running", **metadata,
+        self.result = {"result_schema": 9, **metadata,
                        "curve": [], "steps": []}
         self.active = None
 
     def write(self):
-        write_json(self.run.path / "result.json", self.result)
+        write_json(self.run.path / "result.json", result_payload(self.result))
 
     @contextmanager
     def step(self, index, target, *, rollback=lambda: None):
@@ -29,7 +35,6 @@ class Recorder:
         except Exception as error:
             rollback()
             self.active.update(status="failed", error=str(error))
-            self.result.update(status="failed", error=str(error))
             raise
         finally:
             self.active["total_seconds"] = time.perf_counter() - started
@@ -39,10 +44,7 @@ class Recorder:
         if "model_artifact" in row and not (self.run.path / row["model_artifact"]).is_file():
             raise FileNotFoundError(self.run.path / row["model_artifact"])
         self.result["curve"].append(row)
-        values = {key: float(value) for key, value in row.items()
-                  if isinstance(value, (int, float)) and not isinstance(value, bool)
-                  and math.isfinite(value)}
-        self.run.push_log(values, step=len(self.result["curve"]) - 1)
+        self.run.push_log(scalar_metrics(row), step=len(self.result["curve"]) - 1)
         self.write()
 
     def progress(self, completed, history, seconds):
@@ -52,15 +54,10 @@ class Recorder:
 
     def finish(self, reason, accepted=None):
         if accepted is not None:
-            self.result.update(stop_index=self.result["curve"].index(accepted),
-                               rejected_candidate=next((row for row in self.result["curve"]
-                                                        if row.get("admissible") is False), None),
-                               accepted_endpoint=accepted, summary=accepted)
-        self.result.update(status="complete", termination_reason=reason)
+            self.result["stop_index"] = self.result["curve"].index(accepted)
+        self.result["termination_reason"] = reason
         self.write()
-        return {key: float(value) for key, value in (accepted or {}).items()
-                if isinstance(value, (int, float)) and not isinstance(value, bool)
-                and math.isfinite(value)}
+        return scalar_metrics(accepted or {})
 
     def checkpoint(self, problem, row):
         if hasattr(problem, "model"):

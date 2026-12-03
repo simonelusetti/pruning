@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import json
 import os
 from pathlib import Path
 import sys
 
-from omegaconf import OmegaConf
+from forge import ExperimentStore
 
 ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
@@ -15,7 +14,7 @@ if __package__ in (None, ""):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Refresh old/new Singular and submodular grid plots from saved results.")
+    parser = argparse.ArgumentParser(description="Refresh old/new weights and structural ranking grid plots from saved results.")
     parser.add_argument("setting", nargs="?", help="A setting directory name; default: every setting")
     parser.add_argument("--run", type=Path, help="Completed Forge run directory; defaults to FORGE_RUN_PATH")
     parser.add_argument("--store", type=Path)
@@ -24,19 +23,21 @@ def main():
     args = parser.parse_args()
     if os.environ.get("FORGE_STATUS") == "failed":
         return
-    from pruning.plots import load_runs, plot, setting_of, settings
+    from pruning.compat.results import load_runs, setting_of, settings
+    from pruning.plots import plot
     trigger = args.run or (Path(os.environ["FORGE_RUN_PATH"]) if "FORGE_RUN_PATH" in os.environ else None)
     if trigger is not None:
         trigger = trigger.resolve()
-        if json.loads((trigger / "result.json").read_text()).get("status") != "complete" and not args.include_running:
-            print(f"Plot unchanged: {trigger} is not complete")
-            return
         if args.store is None:
             default = ROOT / "outputs"
             args.store = default if trigger.is_relative_to((default / "xps").resolve()) else trigger.parents[2]
     store = (args.store or ROOT / "outputs").resolve()
     if trigger is not None:
-        wanted = dict([setting_of(OmegaConf.load(trigger.parent / "config.yaml"))])
+        run = ExperimentStore(store).load_run(trigger.parent.name, trigger.name)
+        if run.status != "done" and not args.include_running:
+            print(f"Plot unchanged: {trigger} is not complete")
+            return
+        wanted = dict([setting_of(run.experiment.config)])
     else:
         wanted = settings(store)
         if args.setting is not None:

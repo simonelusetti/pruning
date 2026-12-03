@@ -24,10 +24,6 @@ def layer_prefix(model, index):
     return f"model.decoder.layers.{index}" if model.config.model_type == "opt" else f"model.layers.{index}"
 
 
-class StopCapture(Exception):
-    pass
-
-
 def selected_names(layer, selection):
     names = tuple(linear_layers(layer))
     if selection == "all":
@@ -37,60 +33,6 @@ def selected_names(layer, selection):
     if missing:
         raise ValueError(f"unknown linear modules: {sorted(missing)}")
     return requested
-
-
-@torch.inference_mode()
-def capture_first_inputs(model, sequences):
-    layers = decoder_layers(model)
-    original = layers[0]
-    hidden, kwargs = [], []
-    device = next(model.parameters()).device
-
-    class Catcher(nn.Module):
-        def __init__(self, layer):
-            super().__init__()
-            self.layer = layer
-
-        def forward(self, values, **arguments):
-            hidden.append(values.detach().cpu())
-            kwargs.append({key: (tuple(item.detach().cpu() for item in value) if isinstance(value, tuple) else
-                                 value.detach().cpu() if torch.is_tensor(value) else value)
-                           for key, value in arguments.items()})
-            raise StopCapture
-
-    layers[0] = Catcher(original)
-    try:
-        for sequence in sequences:
-            try:
-                model(sequence.to(device), use_cache=False)
-            except StopCapture:
-                pass
-    finally:
-        layers[0] = original
-    return torch.cat(hidden), kwargs
-
-
-def forward_layer(layer, hidden, kwargs, batch_size=1):
-    """Replay OPT windows with shared head masks and cache positions."""
-    device = next(layer.parameters()).device
-    output = torch.empty_like(hidden)
-    with torch.inference_mode():
-        batches = DataLoader(TensorDataset(hidden, torch.arange(len(hidden))), batch_size=batch_size)
-        for values, indices in batches:
-            group = [kwargs[index] for index in indices.tolist()]
-            arguments = {}
-            for key, value in group[0].items():
-                if torch.is_tensor(value):
-                    if key in {"attention_mask", "position_ids"}:
-                        value = torch.cat([item[key] for item in group])
-                    value = value.to(device)
-                elif isinstance(value, tuple):
-                    value = tuple(torch.cat([item[key][index] for item in group]).to(device) for index in range(len(value)))
-                arguments[key] = value
-            result = layer(values.to(device), **arguments)
-            result = result[0] if isinstance(result, tuple) else result
-            output[indices] = result.cpu()
-    return output
 
 
 def parameter_count(model, layers_count, names):
@@ -116,17 +58,13 @@ def language_splits(cfg, tokenizer, max_positions):
     if sampling.heldout_sequences < 2 or (cfg.validation and sampling.selection_sequences < 2):
         raise ValueError("evaluation and enabled selection checks require at least two sequences")
     splits, metadata = {}, {}
-    candidate_data = cfg.benchmark.get("selection_dataset", sampling.dataset)
+    selection_data = cfg.benchmark.get("selection_dataset", sampling.dataset)
     for name, count, context, seed, dataset, offset in (
-            ("selection", sampling.candidate_sequences, sampling.selection_context,
-             sampling.candidate_seed, candidate_data, cfg.benchmark.get("candidate_offset", 0)),
             ("validation", sampling.selection_sequences if cfg.validation else 0,
-             sampling.selection_context, sampling.selection_seed, candidate_data,
-             cfg.benchmark.get("selection_offset", sampling.candidate_sequences if cfg.branch.name == "classic" else 0)),
+             sampling.selection_context, sampling.selection_seed, selection_data,
+             cfg.benchmark.get("selection_offset", 0)),
             ("reporting", sampling.heldout_sequences, sampling.heldout_context,
              sampling.heldout_seed, cfg.benchmark.get("reporting_dataset", sampling.dataset), 0)):
-        if name == "selection" and (cfg.branch.name != "classic" or cfg.protocol.candidate_selection != "loss"):
-            count = 0
         if count and dataset.endswith("_test"):
             corpus = dataset.removesuffix("_test")
             ids = (wikitext_test_tokens(tokenizer, cfg.benchmark.get("evaluation_tokens", 32768))
@@ -143,8 +81,6 @@ class OptProblem(TorchProblem):
     def __init__(self, cfg, options):
         self.cfg, self.sampling = cfg, cfg.sampling
         self.device = torch.device(cfg.runtime.device)
-        if cfg.benchmark.name == "opt_cpu" and self.device.type != "cpu":
-            raise ValueError("opt_cpu retains the CPU baseline protocol")
         self.tokenizer = AutoTokenizer.from_pretrained(cfg.benchmark.model, cache_dir=MODEL_CACHE,
                                                        use_fast=cfg.benchmark.get("tokenizer_fast", False))
         super().__init__(AutoModelForCausalLM.from_pretrained(
@@ -163,9 +99,9 @@ class OptProblem(TorchProblem):
         self.total = parameter_count(self.model, self.layers_count, self.accounting_names)
         self.initial_nonzero = nonzero_count(self.model, self.layers_count, self.names)
         self.vocabulary = {}
-        if cfg.branch.name in {"singular", "joint_submodular"} and cfg.branch.get("embedding_head", True):
-            if cfg.branch.unit == "neuron":
-                raise ValueError("embedding_head needs scalar candidates; disable it for unit=neuron")
+        if cfg.branch.embedding_head:
+            if cfg.branch.candidates == "structure":
+                raise ValueError("embedding_head needs scalar candidates; disable it for candidates=structure")
             self.vocabulary = vocabulary_modules(self.model)
             self.total += sum(module.weight.numel() for module in self.vocabulary.values())
             self.initial_nonzero += sum(int(torch.count_nonzero(module.weight)) for module in self.vocabulary.values())
@@ -232,9 +168,7 @@ class OptProblem(TorchProblem):
 
     def remaining(self):
         if "pruned_coordinates" in self.extra:
-            if self.extra.get("pruned_coordinate_convention") == "live":
-                return self.masked_remaining()
-            return self.total - sum(int(mask.sum()) for mask in self.extra["pruned_coordinates"].values())
+            return self.masked_remaining()
         current = nonzero_count(self.model, self.layers_count, self.names)
         current += sum(int(torch.count_nonzero(module.weight)) for module in self.vocabulary.values())
         return self.total - (self.initial_nonzero - current)
@@ -257,9 +191,8 @@ class OptProblem(TorchProblem):
 
     def draw(self, index):
         sampling, started = self.sampling, time.perf_counter()
-        needs_b = self.cfg.branch.get("curvature") == "kfac"
-        count = max(sampling.calibration_sequences, sampling.b_sequences) if needs_b else sampling.calibration_sequences
-        context = max(sampling.context, sampling.b_context) if needs_b else sampling.context
+        count = max(sampling.calibration_sequences, sampling.b_sequences)
+        context = max(sampling.context, sampling.b_context)
         pool = calibration_tokens(self.tokenizer, sampling.dataset, count, context, sampling.seed + index)
         self.calibration = [value[:, :sampling.context] for value in pool[:sampling.calibration_sequences]]
         self.b_sequences = [value[:, :sampling.b_context] for value in pool[:sampling.b_sequences]]

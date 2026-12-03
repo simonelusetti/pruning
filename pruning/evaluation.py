@@ -55,22 +55,6 @@ def classification_metrics(model, data, device):
             "mcc": float((correct * total - guess @ truth) / denominator) if denominator > 0 else 0.}
 
 
-def rank_candidates(candidates, *, values, key, tie_key, n_sigma):
-    """Prefer `tie_key` among candidates statistically tied with the best; always retain the best itself."""
-    if not candidates:
-        return None, 0
-    best = min(candidates, key=key)
-    if tie_key is None:
-        return best, 1
-    ties = []
-    reference = values(best)
-    for candidate in candidates:
-        delta, se = paired(values(candidate), reference)
-        if candidate is best or delta <= n_sigma * se:
-            ties.append(candidate)
-    return min(ties, key=tie_key), len(ties)
-
-
 @torch.inference_mode()
 def language_losses(model, sequences, batch_size=2):
     device = next(model.parameters()).device
@@ -82,33 +66,3 @@ def language_losses(model, sequences, batch_size=2):
         logits = model(ids, use_cache=False).logits[:, :-1].float()
         losses.append(prediction_loss(logits, ids[:, 1:], "categorical").cpu())
     return torch.cat(losses).double()
-
-
-def choose_candidate(problem, proposals, protocol):
-    before = problem.snapshot()
-    count = problem.remaining()
-    evaluated = []
-    by_loss = protocol.candidate_selection == "loss"
-    for proposal in proposals:
-        problem.restore(before)
-        if proposal["apply"]() is False:
-            continue
-        saved = count - problem.remaining()
-        if saved <= 0:
-            continue
-        if not by_loss:
-            cost = proposal.get("fisher_cost_per_removed",
-                                proposal.get("fisher_cost", proposal.get("proxy_cost", float("inf"))))
-            evaluated.append((proposal, saved, cost, None))
-        else:
-            values = problem.losses("selection")
-            evaluated.append((proposal, saved, float(values.mean()), values))
-    problem.restore(before)
-    chosen, n_ties = rank_candidates(evaluated, values=lambda item: item[3], key=lambda item: item[2],
-                                    tie_key=(lambda item: (-item[1], item[2])) if by_loss else None,
-                                    n_sigma=protocol.n_sigma)
-    if chosen is None:
-        return None
-    chosen[0]["apply"]()
-    return {key: value for key, value in chosen[0].items() if key != "apply"} | {
-        "actual_savings": chosen[1], "n_candidates": len(evaluated), "n_ties": n_ties}

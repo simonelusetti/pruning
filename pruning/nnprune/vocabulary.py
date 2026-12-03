@@ -48,17 +48,16 @@ class VocabularyStatistics:
             vocabulary = module.weight.new_zeros(module.out_features, dtype=dtype)
             self.data[role] = [hidden, vocabulary, 0, 0]
 
-    def input(self, role, value, scale):
+    def input(self, role, value):
         hidden, vocabulary, _, _ = self.data[role]
         if role == "embedding":
             indices = value.reshape(-1)
-            weights = scale.square().reshape(-1, *([1] * (value.ndim - 1))).expand_as(value).reshape(-1).to(self.dtype)
             padding = self.module.embedding.padding_idx
             keep = indices.ne(padding) if padding is not None else torch.ones_like(indices, dtype=torch.bool)
-            vocabulary.add_(torch.bincount(indices[keep], weights=weights[keep], minlength=len(vocabulary)))
+            vocabulary.add_(torch.bincount(indices[keep], minlength=len(vocabulary)).to(self.dtype))
             self.data[role][2] += len(indices)
         else:
-            value = (value.detach() * scale.reshape(-1, *([1] * (value.ndim - 1)))).reshape(-1, value.shape[-1]).to(self.dtype)
+            value = value.detach().reshape(-1, value.shape[-1]).to(self.dtype)
             hidden.addmm_(value.T, value)
             self.data[role][2] += len(value)
 

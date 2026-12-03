@@ -8,17 +8,5 @@ dtype: float32
 reporting_dataset: wikitext2_test
 evaluation_tokens: 0
 max_layers: 12
-methods:
-  classic:
-    stats_tokens: 1024
-    stats_sequences: 0
-    calibration_batch_size: 4
-    refresh_every: 5
-    unit_chunk: 32
-    merge_pool: 128
-    merge_chunk: 32
-    rank_chunk: 8
-    weight_chunk: 32768
-    per_family: 3
 calibration_sequences: 128
 seqlen: 2048

@@ -1,7 +1,0 @@
-name: sparsegpt
-options:
-  percdamp: 0.01
-  blocksize: 128
-label: sparsegpt
-execution: single_step
-sparsity: 0.5

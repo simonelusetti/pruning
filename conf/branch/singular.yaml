@@ -1,5 +1,0 @@
-defaults:
-- /settings@_here_: default
-- _self_
-name: singular
-unit: weight
