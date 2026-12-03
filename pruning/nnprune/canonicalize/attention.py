@@ -29,7 +29,10 @@ class AttentionGroup:
 
 
 @torch.no_grad()
-def canonicalize_attention(q, k, v, o, heads, rotary):
+def canonicalize_attention(q, k, v, o, heads, rotary, *, extended=False, constant_inputs=None):
+    if extended:
+        from pruning.nnprune.attention_conditions import fold_constants
+        fold_constants(dict(zip(("q", "k", "v", "o"), (q, k, v, o))), ("q", "k", "v", "o"), constant_inputs)
     d, width = o.shape[0], q.shape[0]
     parameters = {name: (matrix[:, :fan], matrix[:, fan] if matrix.shape[1] > fan else None)
                   for name, matrix, fan in (("q", q, d), ("k", k, d), ("v", v, d), ("o", o, width))}

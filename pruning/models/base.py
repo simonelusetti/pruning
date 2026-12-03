@@ -96,7 +96,10 @@ class TorchProblem:
                 canonicalize_gated(*(values[name] for name in group.names))
         for group in attention:
             if set(group.names) <= values.keys():
-                canonicalize_attention(*(values[name] for name in group.names), group.heads, group.rotary)
+                extended = self.extra.get("attention_constraints", False)
+                constants = self.attention_constants(group) if extended and hasattr(self, "attention_constants") else None
+                canonicalize_attention(*(values[name] for name in group.names), group.heads, group.rotary,
+                                       extended=extended, constant_inputs=constants)
 
     def cleanup_removed(self):
         """Nonzero coefficients that cleanup would remove from the current model, one group at a time."""

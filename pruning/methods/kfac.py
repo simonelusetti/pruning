@@ -365,9 +365,34 @@ class Coefficients:
         return {"module_updates": history, "new_removed": before - problem.remaining(), "neuron_cuts": cuts,
                 "predicted_fisher_damage": sum(row["predicted_fisher_damage"] for row in history)}
 
-    def metric(self, store, names, *, inverses):
+    def metric(self, store, names, *, inverses, unrestricted=False):
         return KFAC({name: tuple(factor.to(self.problem.device) for factor in store.get(name, self.problem.device)) for name in names},
-                    inverses=inverses, live={name: self.live(name) for name in names})
+                    inverses=inverses, live=None if unrestricted else {name: self.live(name) for name in names})
+
+    def prepare_rewrite(self, names, rewrite, metric):
+        reference = {name: self.value(name) for name in names}
+        target, free = rewrite.condition.impose(reference, {name: self.live(name) for name in names})
+        options = self.branch.options
+        solved = (target if self.branch.compensation == "none" else
+                  masked_cg(metric, reference, target, free, rtol=options.cg_rtol,
+                            iterations=options.cg_max_iterations, strict=True, stop=options.cg_stop)[0])
+        price = max(0., damage(metric, reference, solved))
+        rewrite.apply(solved)
+        self.problem.cleanup(solved)
+        gain = sum(int((self.initial[name].to(value.device) & value.eq(0)).sum()) -
+                   int((self.initial[name].to(value.device) & reference[name].eq(0)).sum())
+                   for name, value in solved.items())
+        return {"name": rewrite.name, "values": {name: value.cpu() for name, value in solved.items()},
+                "gain": gain, "price": price}
+
+    def apply_rewrite(self, unit, prepared, history):
+        self.cleanup_step(prepared["values"])
+        # A basis change can restore old coordinate zeros; charge their net cost and retain the new representation.
+        for name in unit[0]:
+            self.problem.extra["live"][name] = full(self.modules[name]).ne(0).to(self.device) | ~self.initial[name]
+        history.append({"module": ",".join(unit[0]), "constraint": prepared["name"],
+                        "net_removed": prepared["gain"], "predicted_fisher_damage": prepared["price"]})
+        return 1
 
     def parameter_costs(self, name, metric, value=None):
         value = self.value(name) if value is None else value

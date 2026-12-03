@@ -8,6 +8,8 @@ from pruning.methods.kfac import Coefficients, trusted, validate
 from pruning.models.base import full
 from pruning.nnprune.streaming import kth
 from pruning.nnprune.structures import condition_groups
+from pruning.nnprune.canonicalize.attention import AttentionGroup
+from pruning.nnprune.attention_conditions import attention_rewrites
 
 
 class Remaining:
@@ -77,8 +79,12 @@ class Remaining:
 
 
 class Ranking:
-    def __init__(self, co, group, modules, structures, constraint_costs=None):
+    def __init__(self, co, group, modules, structures, constraint_costs=None, prepare_rewrite=None):
         self.co, self.entries, self.heap = co, [], []
+        self.rewrites, self.rewrite_watch, self.reserved = {}, {name: [] for name in modules}, set()
+        self.prepare_rewrite = prepare_rewrite
+        self.module_unit = {name: names for names, _ in group for name in names}
+        self.planned_gain = {names: 0 for names, _ in group}
         self.modules = modules
         self.watch = {name: ([], []) for name in self.modules}
         self.fold_watch = {name: set() for name in self.modules}
@@ -117,6 +123,37 @@ class Ranking:
                     if effect.fold_to is not None:
                         self.fold_watch[effect.fold_to].add(key)
                 self.refresh(key)
+
+    def add_rewrite(self, names, rewrite, price, gain):
+        key = len(self.entries)
+        self.planned_gain.setdefault(names, 0)
+        self.entries.append({"rewrite": rewrite, "names": names, "base_gain": gain, "price": price, "version": 0})
+        for name in names:
+            self.rewrite_watch[name].append(key)
+        self.refresh_rewrite(key)
+
+    def refresh_rewrite(self, key):
+        entry = self.entries[key]
+        gain = entry["gain"] = entry["base_gain"] - self.planned_gain[entry["names"]]
+        ratio = math.inf if gain <= 0 else -math.inf if entry["price"] == 0 else entry["price"] / gain
+        entry["version"] += 1
+        entry["best"] = ratio, key, entry["version"], 0
+        heapq.heappush(self.heap, entry["best"])
+
+    def disable(self, keys):
+        for key in set(keys):
+            entry = self.entries[key]
+            entry["version"] += 1
+            entry["best"] = math.inf, key, entry["version"], 0
+            if "ratio" in entry:
+                entry["ratio"].fill_(math.inf)
+            heapq.heappush(self.heap, entry["best"])
+
+    def reserve(self, names):
+        self.reserved.update(names)
+        keys = [key for name in names for key in self.rewrite_watch[name]]
+        keys += [key for name in names for axis in self.watch[name] for key, _ in axis]
+        self.disable(keys)
 
     def folding(self, structure, members):
         if structure.fold_to is None:
@@ -157,10 +194,12 @@ class Ranking:
         heapq.heappush(self.heap, entry["best"])
 
     def update(self, changes, folding=None):
-        dirty, total = {}, 0
+        dirty, total, rewrite_dirty = {}, 0, set()
         for name, rows, cols in changes:
+            rewrite_dirty.update(self.rewrite_watch[name])
             gain, rows, cols = self.modules[name].remove(rows, cols)
             total += gain
+            self.planned_gain[self.module_unit[name]] += gain
             if rows.numel() and cols.numel() and (cols == self.modules[name].active.shape[1] - 1).any():
                 for key in self.fold_watch[name]:
                     dirty.setdefault(key, []).append(torch.arange(len(self.entries[key]["ratio"]), device=self.co.device))
@@ -173,6 +212,8 @@ class Ranking:
             self.reserved_bias[name][rows] = True
             reused, rows = self.modules[name].retain_bias(rows, self.co.initial[name])
             total -= reused
+            self.planned_gain[self.module_unit[name]] -= reused
+            rewrite_dirty.update(self.rewrite_watch[name])
             for key, owner in self.watch[name][0]:
                 members = owner[rows]
                 dirty.setdefault(key, []).append(members[members >= 0])
@@ -182,6 +223,8 @@ class Ranking:
             members = torch.cat(members).unique()
             if len(members):
                 self.refresh(key, members)
+        for key in rewrite_dirty:
+            self.refresh_rewrite(key)
         if len(self.heap) > 4 * max(1, len(self.entries)):
             self.heap = [entry["best"] for entry in self.entries]
             heapq.heapify(self.heap)
@@ -196,6 +239,8 @@ class Ranking:
         allowed_now = {}
         for name, (names, index, allowed) in self.scalars.items():
             allowed = allowed & self.modules[name].counted & ~self.chosen[names][index]
+            if name in self.reserved:
+                allowed = torch.zeros_like(allowed)
             # A folded slot's new value cannot be priced until the next scoring pass.
             allowed[:, -1] &= ~self.reserved_bias[name]
             allowed_now[name] = allowed
@@ -228,6 +273,22 @@ class Ranking:
             weight = float(values[pointer]) if pointer < len(values) else math.inf
             if key is not None and ratio < math.inf and ratio <= weight:
                 entry = self.entries[key]
+                if "rewrite" in entry:
+                    if "prepared" not in entry:
+                        prepared = self.prepare_rewrite(entry["names"], entry["rewrite"])
+                        if prepared["gain"] <= 0 or not math.isfinite(prepared["price"]):
+                            self.disable([key])
+                            continue
+                        entry["prepared"], entry["base_gain"], entry["price"] = prepared, prepared["gain"], prepared["price"]
+                        self.refresh_rewrite(key)
+                        continue
+                    self.rewrites[entry["names"]] = entry["prepared"]
+                    total += entry["gain"]
+                    # The atomic rewrite replaces this unit's earlier proposals; refund their coverage exactly.
+                    for picked in self.chosen.get(entry["names"], ()):
+                        picked.zero_()
+                    self.reserve(entry["names"])
+                    continue
                 names, index = entry["names"], entry["position"]
                 self.chosen[names][index][member] = True
                 self.chunks[names][index]["condition"][member] = entry["condition"][member]
@@ -244,6 +305,8 @@ class Ranking:
                 block, owners, changes = positions[pointer:end], sources[pointer:end], []
                 for source in owners.unique().tolist():
                     name = scalars[source]
+                    if name in self.reserved:
+                        continue
                     rows, cols = block[owners == source].T.to(self.co.device)
                     live = self.modules[name].active[rows, cols]
                     live &= ~((cols == self.modules[name].active.shape[1] - 1) & self.reserved_bias[name][rows])
@@ -258,7 +321,7 @@ class Ranking:
                 pointer = 0
                 if not len(values):
                     break
-        return self.chunks, self.chosen
+        return self.chunks, self.chosen, self.rewrites
 
 
 class JointSubmodular:
@@ -268,8 +331,13 @@ class JointSubmodular:
         validate(branch, curvatures=("kfac",))
         if branch.moduel_damage not in {"sum", "constraint"}:
             raise ValueError("joint_submodular needs moduel_damage=sum|constraint")
+        if branch.get("constraint_patterns", "basic") not in {"basic", "attention"}:
+            raise ValueError("constraint_patterns is basic or attention")
         self.branch, self.options = branch, branch.options
         self.co = Coefficients(problem, branch, cleanup=self.cleanup)
+        self.extended = branch.moduel_damage == "constraint" and branch.get("constraint_patterns", "basic") == "attention"
+        if self.extended:
+            problem.extra["attention_constraints"] = True
 
     def structures(self, unit):
         return (self.co.structures(unit[1], nested=True, constrain_key_bias=self.branch.moduel_damage == "sum")
@@ -281,9 +349,20 @@ class JointSubmodular:
             return 0
         co = self.co
         modules, metrics = {}, {}
+        rewrites = []
         structures = {unit[0]: self.structures(unit) for unit in group}
         constraint_costs = {} if self.branch.moduel_damage == "constraint" else None
-        for names, _ in group:
+        for names, pattern in group:
+            if self.extended and isinstance(pattern, AttentionGroup):
+                metric = co.metric(store, names, inverses=True, unrestricted=True)
+                parameters = {name: co.value(name) for name in names}
+                for structure in attention_rewrites(parameters, pattern):
+                    for rewrite in structure.candidates():
+                        gain = rewrite.reward(parameters, co.initial)
+                        if gain > 0:
+                            price = float(rewrite.condition.damage(parameters, metric, self.branch.compensation == "full"))
+                            if math.isfinite(price):
+                                rewrites.append((names, rewrite.cpu(), price, gain))
             metric = co.metric(store, names, inverses=True)
             modules.update({name: Remaining(co, name, metric) for name in names})
             if constraint_costs is not None:
@@ -294,11 +373,19 @@ class JointSubmodular:
             if len(group) == 1:
                 metrics[names] = metric
         del metric
-        ranking = Ranking(co, group, modules, structures, constraint_costs)
-        chunks, chosen = ranking.deletion_substep(quota)
+        def prepare(names, rewrite):
+            metric = co.metric(store, names, inverses=True, unrestricted=True)
+            return co.prepare_rewrite(names, rewrite, metric)
+        ranking = Ranking(co, group, modules, structures, constraint_costs, prepare)
+        for names, rewrite, price, gain in rewrites:
+            ranking.add_rewrite(names, rewrite, price, gain)
+        chunks, chosen, rewrites = ranking.deletion_substep(quota)
         del ranking, modules
         cuts = 0
         for unit in group:
+            if unit[0] in rewrites:
+                cuts += co.apply_rewrite(unit, rewrites[unit[0]], history)
+                continue
             metric = metrics[unit[0]] if unit[0] in metrics else co.metric(store, unit[0], inverses=True)
             cuts += co.compensate_and_cleanup(unit, chunks[unit[0]], chosen[unit[0]], structures[unit[0]], metric, history)
         return cuts
@@ -306,4 +393,10 @@ class JointSubmodular:
     @trusted
     @torch.no_grad()
     def propose(self, problem, target, index, progress):
-        return self.co.step(target, self.substep, progress)
+        before = problem.remaining()
+        if self.extended:
+            for group in self.co.attention:
+                self.co.cleanup_step({name: self.co.value(name) for name in group.names})
+        result = self.co.step(target, self.substep, progress)
+        result["new_removed"] = before - problem.remaining()
+        return result

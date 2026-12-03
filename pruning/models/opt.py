@@ -201,6 +201,15 @@ class OptProblem(TorchProblem):
         return [AttentionGroup(*(f"{layer_prefix(self.model, index)}.self_attn.{name}" for name in names),
                                config.num_attention_heads, llama) for index in range(self.layers_count)]
 
+    def attention_constants(self, group):
+        layer = decoder_layers(self.model)[self.module_group(group.q)]
+        if not group.rotary and not layer.do_layer_norm_before:
+            return None
+        norm = layer.input_layernorm if group.rotary else layer.self_attn_layer_norm
+        index = norm.weight.detach().eq(0).nonzero().flatten()
+        bias = getattr(norm, "bias", None)
+        return index, norm.weight.detach().new_zeros(len(index)) if bias is None else bias.detach()[index]
+
     def affine_modules(self):
         return {**{f"{layer_prefix(self.model, index)}.{name}": module
                 for index, layer in enumerate(decoder_layers(self.model)[:self.layers_count])

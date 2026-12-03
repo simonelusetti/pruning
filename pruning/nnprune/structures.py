@@ -95,6 +95,94 @@ class Structure:
             part.zero(parameters, members)
 
 
+@dataclass(frozen=True)
+class Assignment:
+    name: str
+    axis: int
+    index: torch.Tensor
+    value: torch.Tensor
+
+    def install(self, parameters):
+        value = parameters[self.name]
+        index, target = self.index.to(value.device), self.value.to(value)
+        if self.axis == 0:
+            value[index] = target
+        else:
+            value[:, index] = target
+
+
+@dataclass(frozen=True)
+class FixedCondition:
+    """A concrete realization of a parameter identity, before its function-preserving rewrite."""
+    assignments: tuple[Assignment, ...]
+
+    def damage(self, parameters, metric, compensate):
+        total = next(iter(parameters.values())).new_zeros(())
+        for assignment in self.assignments:
+            value = parameters[assignment.name]
+            index = assignment.index.to(value.device)
+            delta = assignment.value.to(value) - (value[index] if assignment.axis == 0 else value[:, index])
+            a, b = metric.factors[assignment.name]
+            if assignment.axis == 0:
+                weight = torch.linalg.inv(metric.inverses[assignment.name][1][index][:, index]) if compensate else b[index][:, index]
+                total += .5 * ((weight @ delta) * (delta @ a)).sum()
+            else:
+                weight = torch.linalg.inv(metric.inverses[assignment.name][0][index][:, index]) if compensate else a[index][:, index]
+                total += .5 * ((b @ delta) * (delta @ weight)).sum()
+        return total.clamp_min(0)
+
+    def impose(self, parameters, live):
+        target = {name: value.clone() for name, value in parameters.items()}
+        free = {name: mask.clone() for name, mask in live.items()}
+        for assignment in self.assignments:
+            assignment.install(target)
+            index = assignment.index.to(free[assignment.name].device)
+            if assignment.axis == 0:
+                free[assignment.name][index] = False
+            else:
+                free[assignment.name][:, index] = False
+        return target, free
+
+    def cpu(self):
+        return FixedCondition(tuple(Assignment(part.name, part.axis, part.index.cpu(), part.value.cpu())
+                                    for part in self.assignments))
+
+
+@dataclass(frozen=True)
+class CanonicalRewrite:
+    name: str
+    conditions: tuple[FixedCondition, ...]
+    apply: Callable
+
+    def candidates(self):
+        return (RewriteChoice(self, condition) for condition in self.conditions)
+
+
+@dataclass(frozen=True)
+class RewriteChoice:
+    structure: CanonicalRewrite
+    condition: FixedCondition
+
+    @property
+    def name(self):
+        return self.structure.name
+
+    def apply(self, parameters):
+        self.structure.apply(parameters)
+
+    def cpu(self):
+        condition = self.condition.cpu()
+        return RewriteChoice(CanonicalRewrite(self.name, (condition,), self.structure.apply), condition)
+
+    def reward(self, parameters, initial):
+        before = sum(int((initial[name].to(value.device) & value.eq(0)).sum()) for name, value in parameters.items())
+        after = {name: value.clone() for name, value in parameters.items()}
+        for assignment in self.condition.assignments:
+            assignment.install(after)
+        self.structure.apply(after)
+        return sum(int((initial[name].to(value.device) & value.eq(0)).sum()) for name, value in after.items()) - before
+
+
 def condition_groups(structures):
     """Factories share the parts tuple for equal footprints; grouping preserves the original member/cut tie order."""
     groups = {}

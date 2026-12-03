@@ -21,6 +21,7 @@ from pruning.configuration import canonical_config
 RENAMED = {"continuous": "singular", "discrete": "joint"}
 # Removed branches whose saved runs stay on disk but are no longer drawn.
 RETIRED = {"joint_simple", "joint_simple_global"}
+BASELINES = {"native", "berman", "sparsegpt", "wanda", "flap", "slicegpt", "llm_pruner"}
 
 
 def setting_of(config):
@@ -48,7 +49,42 @@ def settings(store: Path):
     return found
 
 
-def load_runs(store: Path, setting: str, *, include_running=False):
+def grid_generation(config, result):
+    """The preceding 1/16 grid and current 1/8 grid, excluding exploratory configurations."""
+    branch = config.branch
+    if branch.name not in {"singular", "joint_submodular"} or "schedule" not in config:
+        return None
+    schedule = config.schedule
+    substeps = branch.get("substeps", 1)
+    expected = {"curvature": "kfac", "unit": "weight" if branch.name == "singular" else "both",
+                "objective": "kl", "compensation": "full", "damage_reference": "model",
+                "factor_backend": "memory", "substep_curvature": substeps > 1}
+    if (substeps not in {1, 8, 16} or config.get("validation", False) or
+            any(branch.get(key) != value for key, value in expected.items())):
+        return None
+    if schedule.mode == "single_step":
+        if not any(math.isclose(schedule.target, target / 10) for target in range(1, 10)):
+            return None
+    elif (schedule.mode != "multi_step" or not math.isclose(schedule.target, .9) or
+          not math.isclose(schedule.step_size, .1)):
+        return None
+    if branch.name == "joint_submodular" and branch.get("moduel_damage") not in {"sum", "constraint"}:
+        return None
+    if (substeps in {1, 8} and result.get("experiment_generation") == "attention-constraints-v1" and
+            branch.scope == "global" and not branch.get("module_curvature", False) and
+            branch.get("affine", True) and branch.get("embedding_head", False) and
+            (branch.name == "singular" or result.get("bias_bookkeeping") == "folded-v1")):
+        return "new"
+    old_affine = not (branch.name == "singular" and config.benchmark.family == "opt")
+    if (substeps in {1, 16} and branch.scope == "local" and branch.get("module_curvature", False) and
+            branch.get("affine", True) == old_affine and not branch.get("embedding_head", False) and
+            result.get("bias_bookkeeping") is None and
+            (branch.name == "singular" or branch.get("moduel_damage") == "sum")):
+        return "old"
+    return None
+
+
+def load_runs(store: Path, setting: str, *, include_running=False, generation=None):
     """Every method's curve in `setting` (a directory name from `setting_of`). A multi-step method draws its latest run. Single-step runs,
     the authors' programs included) merge into one curve per label: the latest run per target, the dense point from a
     target-0 row. A row without a damage is measured against that dense loss."""
@@ -66,6 +102,8 @@ def load_runs(store: Path, setting: str, *, include_running=False):
             if branch.name == "joint_submodular" and branch.get("moduel_damage") not in {"sum", "constraint"}:
                 continue
             result = json.loads(artifact.read_text())
+            if generation is not None and branch.name not in BASELINES and grid_generation(cfg, result) != generation:
+                continue
             # Runs from before method labels were recorded predate the current methods and are not drawn.
             name = re.sub(r"^(continuous|discrete)", lambda match: RENAMED[match[1]], result.get("label") or "")
             name = display_label(name)
@@ -206,6 +244,7 @@ def legend_settings(names, runs):
             "compensation": f"compensation {branch.compensation}" if "compensation" in branch else None,
             "damage_reference": f"{branch.damage_reference} reference" if "damage_reference" in branch else None,
             "moduel_damage": f"{branch.moduel_damage} damage" if "moduel_damage" in branch else None,
+            "constraint_patterns": f"{branch.constraint_patterns} constraints" if "constraint_patterns" in branch else None,
             "substeps": f"{substeps} substep" + ("s" if substeps != 1 else "") if ours else None,
             "substep_curvature": ("substep curvature on" if branch.get("substep_curvature", False) else "substep curvature off")
                                  if ours else None,

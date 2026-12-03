@@ -146,6 +146,10 @@ def run_experiment(cfg, run):
         OmegaConf.to_container(cfg.branch.options, resolve=True))
     problem = problem_for(cfg, options)
     method = method_for(cfg, problem, options)
+    if cfg.branch.name in {"singular", "joint_submodular"}:
+        metadata["experiment_generation"] = "attention-constraints-v1"
+    if cfg.branch.name == "joint_submodular" and method.extended:
+        metadata["constraint_implementation"] = "fixed-realizations-v1"
     if cfg.branch.name in {"singular", "joint_submodular"} and method.cleanup:
         metadata["bias_bookkeeping"] = "folded-v1"
     if cfg.benchmark.family in {"opt", "llama"}:

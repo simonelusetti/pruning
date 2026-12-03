@@ -32,6 +32,8 @@ def comparable(c):
     c.get('protocol', {}).pop('save_model', None)
     c['branch'].setdefault('affine', True)  # Distinguish archived runs with frozen biases.
     c['branch'].setdefault('embedding_head', False)
+    if c['branch']['name'] == 'joint_submodular':
+        c['branch'].setdefault('constraint_patterns', 'basic')
     if c['branch']['name'] == 'native':
         c.pop('sampling', None)
     return c
@@ -40,6 +42,10 @@ def comparable(c):
 def saved_curve(path, result, config):
     config = canonical_config(config)
     if result.get("status") != "complete":
+        return False
+    if (config.branch.name == "joint_submodular" and config.branch.get("constraint_patterns") == "attention" and
+            config.branch.get("moduel_damage") == "constraint" and
+            result.get("constraint_implementation") != "fixed-realizations-v1"):
         return False
     if (config.branch.name == "joint_submodular" or
             config.branch.name == "singular" and config.branch.unit != "weight"):
@@ -59,9 +65,9 @@ def saved_curve(path, result, config):
     return expected <= {round(row.get("target_sparsity", 0), 10) for row in curve}
 
 
-def completed():
+def completed(paths=None):
     records = []
-    for p in (ROOT / 'outputs/xps').glob('*/*/meta.json'):
+    for p in paths if paths is not None else (ROOT / 'outputs/xps').glob('*/*/meta.json'):
         try:
             if json.loads(p.read_text()).get('status') != 'done':
                 continue
@@ -77,90 +83,83 @@ def completed():
     return records
 
 
-def jobs():
-    previous = completed()
+def jobs(*, reuse=False):
+    previous = completed() if reuse else []
     pending, skipped = [], []
     common = ['protocol.save_model=true', 'profiling.enabled=true', 'sampling.refresh=fixed', 'validation=false']
     with initialize_config_dir(config_dir=str(ROOT / 'conf'), version_base=None):
-        for benchmark in ['berman', 'opt', 'opt_slicegpt', 'llama_wanda', 'llama_flap', 'llama_llm_pruner']:
-            for method in ['singular', 'joint_submodular']:
+        def add(name, args, *, native, cpu, multi, substeps=0, target=0):
+            wanted = comparable(compose(config_name='config', overrides=args))
+            match = next((path for config, _, path in previous if compatible(config, wanted)), None)
+            if match:
+                skipped.append((name, match))
+            else:
+                pending.append(dict(name=name, args=args, native=native, cpu=cpu,
+                                    minimum=0 if cpu else 6144 if native else 12288,
+                                    priority=0 if multi else 1, substeps=substeps, target=target))
+        for benchmark in ('berman', 'opt'):
+            for method in ('singular', 'joint_submodular'):
                 args = [f'benchmark={benchmark}', f'branch={method}', *common,
-                        f'branch.estimation.dtype={"float64" if benchmark == "berman" else "float32"}']
-                if benchmark.startswith('llama'):
-                    args += ['runtime=llama', 'sampling.b_checkpoint=true']
-                    if benchmark == 'llama_flap':
-                        args += ['sampling.b_batch_size=16', 'sampling.activation_batch_size=16']
-                    elif benchmark == 'llama_llm_pruner':
-                        args += ['sampling.b_batch_size=10', 'sampling.activation_batch_size=10']
-                    minimum = 24576
-                    priority = 4
-                else:
-                    args += [f'runtime.device={"cpu" if benchmark == "berman" else "cuda:0"}']
-                    minimum = 0 if benchmark == 'berman' else 12288
-                    priority = 4
-                for substeps in [1, 16]:
-                    for mode in ['single_step', 'multi_step']:
-                        curve_args = [*args, f'branch.substeps={substeps}',
-                                      f'branch.substep_curvature={str(substeps > 1).lower()}', f'schedule={mode}']
-                        if mode == 'multi_step':
-                            curve_args += ['schedule.step_size=0.1']
-                        for target in (range(1, 10) if mode == 'single_step' else [9]):
-                            overrides = [*curve_args, f'schedule.target={target / 10:g}']
-                            cfg = comparable(compose(config_name='config', overrides=overrides))
-                            match = next((path for c, r, path in previous if compatible(c, cfg)), None)
-                            name = f'{benchmark}/{method}/{mode}/{substeps}-substeps/{target * 10}%'
-                            if match:
-                                skipped.append((name, match))
-                            else:
-                                pending.append(dict(name=name, args=overrides, minimum=minimum,
-                                                    priority=(1 if mode == 'multi_step' else 2) if benchmark == 'opt' else priority,
-                                                    target=target, substeps=substeps, native=False, cpu=benchmark == 'berman'))
-        for program, benchmark in [('sparsegpt', 'opt'), ('slicegpt', 'opt_slicegpt'),
-                                   ('wanda', 'llama_wanda'), ('flap', 'llama_flap'),
-                                   ('llm_pruner', 'llama_llm_pruner'), ('berman', 'berman')]:
-            for mode in (['single_step', 'multi_step'] if program == 'berman' else ['single_step']):
-                for target in (range(10) if mode == 'single_step' else [9]):
-                    args = [f'benchmark={benchmark}', f'branch=native_{program}', 'protocol=paper', 'protocol.save_model=true', 'profiling.enabled=true',
+                        f'branch.estimation.dtype={"float64" if benchmark == "berman" else "float32"}',
+                        f'runtime.device={"cpu" if benchmark == "berman" else "cuda:0"}']
+                if method == 'joint_submodular':
+                    args += ['branch.moduel_damage=constraint', 'branch.constraint_patterns=attention']
+                for substeps in (1, 8):
+                    for mode in ('multi_step', 'single_step'):
+                        multi = mode == 'multi_step'
+                        curve = [*args, f'branch.substeps={substeps}',
+                                 f'branch.substep_curvature={str(substeps > 1).lower()}', f'schedule={mode}']
+                        if multi:
+                            curve += ['schedule.step_size=0.1']
+                        for target in ([9] if multi else range(1, 10)):
+                            add(f'{benchmark}/{method}/{mode}/{substeps}-substeps/{target * 10}%',
+                                [*curve, f'schedule.target={target / 10:g}'], native=False,
+                                cpu=benchmark == 'berman', multi=multi, substeps=substeps, target=target)
+        for program, benchmark in (('berman', 'berman'), ('sparsegpt', 'opt'), ('slicegpt', 'opt_slicegpt')):
+            for mode in (('multi_step', 'single_step') if program == 'berman' else ('single_step',)):
+                multi = mode == 'multi_step'
+                for target in ([9] if multi else range(10)):
+                    args = [f'benchmark={benchmark}', f'branch=native_{program}', 'protocol=paper',
+                            'protocol.save_model=true', 'profiling.enabled=true', 'validation=false',
                             f'schedule={mode}', f'schedule.target={target / 10:g}',
-                            'validation=false', f'runtime.device={"cpu" if program == "berman" else "cuda:0"}']
-                    if mode == 'multi_step':
+                            f'runtime.device={"cpu" if program == "berman" else "cuda:0"}']
+                    if multi:
                         args += ['schedule.step_size=0.1']
-                    cfg = comparable(compose(config_name='config', overrides=args))
-                    match = next((path for c, r, path in previous if compatible(c, cfg)), None)
-                    name = f'{benchmark}/native_{program}/{mode}/{target * 10}%'
-                    if match:
-                        skipped.append((name, match))
-                    else:
-                        pending.append(dict(name=name, args=args,
-                                            minimum=20480 if benchmark.startswith('llama') else 0 if program == 'berman' else 6144,
-                                            priority=0 if program in {'sparsegpt', 'slicegpt'} else 3 if benchmark.startswith('llama') else 4, target=target, native=True, cpu=program == 'berman'))
-    return sorted(pending, key=lambda j: (j['priority'], j['target'], j.get('substeps', 0), j['name'])), skipped
+                    add(f'{benchmark}/native_{program}/{mode}/{target * 10}%', args,
+                        native=True, cpu=program == 'berman', multi=multi, target=target)
+    return sorted(pending, key=lambda job: (job['priority'], job['name'].split('/')[0],
+                                           not job['native'], job['substeps'], job['target'], job['name'])), skipped
 
 
 def stamp(message):
     print(datetime.now(timezone.utc).isoformat(timespec='seconds'), message, flush=True)
 
 
-def run(mode):
-    pending, skipped = jobs()
+def run(mode, *, reuse=False, stop_file=None):
+    pending, skipped = jobs(reuse=reuse)
     if mode == 'inventory':
         print(json.dumps({'missing': dict(Counter('/'.join(j['name'].split('/')[:2]) for j in pending)),
                           'total': len(pending), 'reused': len(skipped), 'reused_ours': [j for j in skipped if '/native_' not in j[0]]}, indent=2))
         return
     if mode != 'all':
         pending = [j for j in pending if j['cpu'] == (mode == 'cpu')]
-    stamp(f'{mode} queue: {len(pending)} missing points; completed configurations skipped')
+    stamp(f'{mode} queue: {len(pending)} jobs; {"reuse completed" if reuse else "fresh reruns"}; all single-step jobs last')
     failures = []
     last_wait = 0
     while pending:
+        if stop_file is not None and stop_file.exists():
+            stamp(f'STOP: {stop_file} exists; no further jobs launched')
+            return
+        phase = pending[0]['priority']
         if mode in {'gpu', 'all'}:
             result = subprocess.run(['nvidia-smi', '--id=0', '--query-gpu=memory.free', '--format=csv,noheader,nounits'],
                                     text=True, capture_output=True)
             free = int(result.stdout.strip()) if result.returncode == 0 else -1
-            index = next((i for i, j in enumerate(pending) if free >= j['minimum']), None)
+            index = next((i for i, j in enumerate(pending) if j['priority'] == phase and free >= j['minimum']), None)
             if index is None:
                 if time.monotonic() - last_wait >= 300:
-                    stamp(f'WAIT: {free} MiB free; need {min(j["minimum"] for j in pending)} MiB; {len(pending)} points pending')
+                    minimum = min(job["minimum"] for job in pending if job["priority"] == phase)
+                    stamp(f'WAIT: {free} MiB free; need {minimum} MiB; {len(pending)} points pending')
                     last_wait = time.monotonic()
                 time.sleep(30)
                 continue
@@ -169,28 +168,33 @@ def run(mode):
         job = pending.pop(index)
         with initialize_config_dir(config_dir=str(ROOT / 'conf'), version_base=None):
             wanted = comparable(compose(config_name='config', overrides=job['args']))
-        if any(compatible(config, wanted) for config, _, _ in completed()):
+        if reuse and any(compatible(config, wanted) for config, _, _ in completed()):
             stamp(f'SKIP {job["name"]}: complete saved curve now exists')
             continue
         command = [str(ROOT / '.venv/bin/forge'), 'run', *job['args']]
         stamp(f'START {job["name"]}; {len(pending)} points remain after this one')
         stamp('COMMAND ' + ' '.join(command))
+        before = set((ROOT / 'outputs/xps').glob('*/*/meta.json'))
         start = time.monotonic()
         status = subprocess.run(command, cwd=ROOT).returncode
         stamp(f'END {job["name"]}: exit={status}, seconds={time.monotonic() - start:.1f}')
-        if not status and not any(compatible(config, wanted) for config, _, _ in completed()):
+        created = set((ROOT / 'outputs/xps').glob('*/*/meta.json')) - before
+        if not status and not any(compatible(config, wanted) for config, _, _ in completed(created)):
             stamp(f'INCOMPLETE {job["name"]}: missing required model artifacts or curve targets')
             status = 1
         if status:
             failures.append(job['name'])
-        elif job['native']:
-            status = subprocess.run([str(ROOT / '.venv/bin/python'), '-m', 'pruning.plot_results'], cwd=ROOT).returncode
-            if status:
-                stamp(f'Plot refresh failed with exit={status}; experiment result is retained')
     stamp(f'FINISHED {mode}: failed points={failures}')
     raise SystemExit(bool(failures))
 
 
 
 if __name__ == '__main__':
-    run(sys.argv[1] if len(sys.argv) > 1 else 'inventory')
+    import argparse
+    parser = argparse.ArgumentParser(description='Authorized Berman/OPT 1/8-substep grid; fresh reruns by default.')
+    parser.add_argument('mode', nargs='?', default='inventory', choices=('inventory', 'all', 'cpu', 'gpu'))
+    parser.add_argument('--reuse', action='store_true', help='Skip completed matching saved curves instead of rerunning')
+    parser.add_argument('--stop-file', type=Path, default=ROOT / 'outputs' / 'sweep.stop',
+                        help='If present, stop after the current experiment without launching another')
+    args = parser.parse_args()
+    run(args.mode, reuse=args.reuse, stop_file=args.stop_file)

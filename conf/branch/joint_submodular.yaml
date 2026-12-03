@@ -4,3 +4,4 @@ defaults:
 name: joint_submodular
 substeps: 4
 moduel_damage: sum
+constraint_patterns: attention

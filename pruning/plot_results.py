@@ -15,11 +15,12 @@ if __package__ in (None, ""):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Refresh setting comparison plots from saved Forge results.")
-    parser.add_argument("setting", nargs="?", help="A setting directory name (outputs/plots/<setting>); default: every setting")
+    parser = argparse.ArgumentParser(description="Refresh old/new Singular and submodular grid plots from saved results.")
+    parser.add_argument("setting", nargs="?", help="A setting directory name; default: every setting")
     parser.add_argument("--run", type=Path, help="Completed Forge run directory; defaults to FORGE_RUN_PATH")
     parser.add_argument("--store", type=Path)
     parser.add_argument("--include-running", action="store_true")
+    parser.add_argument("--generation", choices=("old", "new"), help="Default: refresh both generations")
     args = parser.parse_args()
     if os.environ.get("FORGE_STATUS") == "failed":
         return
@@ -30,7 +31,9 @@ def main():
         if json.loads((trigger / "result.json").read_text()).get("status") != "complete" and not args.include_running:
             print(f"Plot unchanged: {trigger} is not complete")
             return
-        args.store = args.store or trigger.parents[2]
+        if args.store is None:
+            default = ROOT / "outputs"
+            args.store = default if trigger.is_relative_to((default / "xps").resolve()) else trigger.parents[2]
     store = (args.store or ROOT / "outputs").resolve()
     if trigger is not None:
         wanted = dict([setting_of(OmegaConf.load(trigger.parent / "config.yaml"))])
@@ -40,17 +43,20 @@ def main():
             if args.setting not in wanted:
                 parser.error(f"unknown setting {args.setting}; known: {', '.join(sorted(wanted))}")
             wanted = {args.setting: wanted[args.setting]}
-    for setting, title in sorted(wanted.items()):
-        output = store / "plots" / setting / "comparison.png"
-        output.parent.mkdir(parents=True, exist_ok=True)
-        # Lock before loading so concurrent completion hooks cannot publish an older snapshot last.
-        with output.with_suffix(".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            runs = load_runs(store, setting, include_running=args.include_running)
-            for metric, filename in (("removed", "comparison.png"), ("memory", "memory.png"),
-                                     ("operations", "operations.png")):
-                if not plot(runs, output.with_name(filename), title, metric):
-                    print(f"Plot unchanged: no saved {setting} runs with {metric} measurements")
+    for generation in (args.generation,) if args.generation else ("old", "new"):
+        for setting, title in sorted(wanted.items()):
+            output = store / "plots" / generation / setting / "comparison.png"
+            output.parent.mkdir(parents=True, exist_ok=True)
+            # Lock before loading so concurrent completion hooks cannot publish an older snapshot last.
+            with output.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                runs = load_runs(store, setting, include_running=args.include_running, generation=generation)
+                for metric, filename in (("removed", "comparison.png"), ("memory", "memory.png"),
+                                         ("operations", "operations.png")):
+                    destination = output.with_name(filename)
+                    if not plot(runs, destination, title, metric):
+                        destination.unlink(missing_ok=True)
+                        print(f"No saved {generation}/{setting} grid points with {metric} measurements")
 
 
 if __name__ == "__main__":

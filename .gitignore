@@ -2,6 +2,7 @@
 .venv/
 /outputs/*
 !/outputs/plots/
+/outputs/plots/**/*.lock
 !/outputs/reports/
 __pycache__/
 .pytest_cache/
