@@ -5,7 +5,7 @@ import math
 import torch
 from torch.utils.checkpoint import checkpoint as recompute
 from torch.utils.data import DataLoader, TensorDataset
-from pruning.nnprune.vocabulary import VocabularyModule, VocabularyStatistics, VocabularyCurvature
+from pruning.nnprune.vocabulary import VocabularyModule, VocabularyStatistics, VocabularyCurvature, damp
 
 
 class StopForward(Exception):
@@ -143,7 +143,7 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
         a.div_(count_a)
         b.div_(count_b)
         for factor, damping in ((a, settings.a_damping), (b, settings.b_damping)):
-            factor.diagonal().add_(damping * factor.diag().mean().clamp_min(torch.finfo(factor.dtype).eps))
+            damp(factor, damping)
         factors[name] = a, b
     factors.update({name: stats.factors(settings) for name, stats in vocabulary.items()})
     return factors
@@ -259,7 +259,7 @@ def conjugate_gradient(metric, rhs, free, *, tolerance, iterations, patience=Non
 
 
 @torch.no_grad()
-def masked_cg(metric, reference, start, free, *, rtol, iterations, strict, stop="residual"):
+def masked_cg(metric, reference, start, free, *, rtol, iterations, stop="residual"):
     """Minimise 0.5 (V-W)' F (V-W) over the free coordinates; the rest stay at `start`.
 
     `stop=residual` ends when the residual falls to `rtol` times the gradient at W on the free coordinates (the
@@ -310,14 +310,14 @@ def masked_cg(metric, reference, start, free, *, rtol, iterations, strict, stop=
             count += max(used, 1)
             for name in value:
                 value[name] += step[name].double()
-    if not positive and strict:
+    if not positive:
         raise RuntimeError("masked CG encountered nonpositive curvature")
     relative = norm(state(curvature, value, target)[0]) / initial if initial > 0 else 0.
     if stop == "residual":
         converged = relative <= rtol
-    if strict and not converged:
+    if not converged:
         raise RuntimeError(f"masked CG ({stop}) did not converge in {iterations} iterations; relative residual={relative:g}")
-    return {name: tensor.to(start[name].dtype) for name, tensor in value.items()}, {"iterations": count, "relative_residual": relative}
+    return {name: tensor.to(start[name].dtype) for name, tensor in value.items()}
 
 
 def damage(metric, reference, value):

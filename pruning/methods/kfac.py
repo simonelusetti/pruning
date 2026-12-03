@@ -15,7 +15,6 @@ from pruning.models.base import full
 from pruning.nnprune.streaming import Store
 from pruning.paths import SCRATCH
 from pruning.models.opt import decoder_layers
-from pruning.nnprune.vocabulary import VocabularyModule
 from pruning.nnprune.structures import neuron_structures, gated_structure, attention_structures
 
 
@@ -87,29 +86,24 @@ class Coefficients:
         self.chains, self.gated, self.attention = problem.canonical_groups()
         self.account()
 
-    def width(self, name):
-        module = self.modules[name]
-        return module.in_features + int(module.bias is not None)
-
     def value(self, name, dtype=None):
-        return full(self.modules[name])[:, :self.width(name)].to(dtype or getattr(torch, self.branch.estimation.dtype))
+        return full(self.modules[name]).to(dtype or getattr(torch, self.branch.estimation.dtype))
 
     def live(self, name):
         """Free coordinates; deleted entries stay fixed unless cleanup reuses a bias slot."""
-        return self.problem.extra["live"][name][:, :self.width(name)].to(self.problem.device)
+        return self.problem.extra["live"][name].to(self.problem.device)
 
     def candidates(self, name):
         """Deletable coordinates: initially nonzero and still live, including biases."""
         mask = self.initial[name] & self.problem.extra["live"][name]
-        return mask[:, :self.width(name)].to(self.problem.device)
+        return mask.to(self.problem.device)
 
     def units(self):
         if self.branch.candidates == "weights":
             return [((name,), None) for name in self.modules]
         units, used = [], set()
         for names, _ in self.chains:
-            edges = tuple((left, right, self.modules[left].in_features) for left, right in zip(names, names[1:]))
-            units.append((names, edges[0] if len(edges) == 1 else edges))
+            units.append((names, tuple(zip(names, names[1:]))))
             used.update(names)
         for group in self.gated + self.attention:
             units.append((group.names, group))
@@ -134,9 +128,8 @@ class Coefficients:
             return [structure for structure in attention_structures(
                 parameters, pair.names, pair.heads, pair.rotary, nested=nested,
                 constrain_key_bias=constrain_key_bias) if structure.conditions]
-        edges = [pair] if pair is not None and not isinstance(pair[0], tuple) else list(pair or ())
         activations = {name: activation for names, functions in self.chains for name, activation in zip(names, functions)}
-        return [structure for left, right, _ in edges
+        return [structure for left, right in pair or ()
                 for structure in neuron_structures(parameters, left, right, activations[left])]
 
     def removed(self, names, values=None):
@@ -192,16 +185,13 @@ class Coefficients:
         problem, sampling = self.problem, self.problem.cfg.sampling
         language = hasattr(problem, "b_sequences")
         x, _ = problem.fisher_data(estimation.n, estimation.seed)
-        factors = kronecker_factors(
+        return kronecker_factors(
             problem.model, x, estimation, {name: self.modules[name] for name in names},
             b_inputs=torch.cat(problem.b_sequences).to(x.device) if language else None,
             max_b_tokens=(sampling.b_tokens or None) if language else None,
             a_batch_size=sampling.activation_batch_size if language else None,
             b_batch_size=sampling.b_batch_size if language else None,
             checkpoint=decoder_layers(problem.model) if language and sampling.b_checkpoint else ())
-        return {name: values if isinstance(self.modules[name], VocabularyModule) else
-                (values[0][:self.width(name), :self.width(name)], values[1]) for name, values in factors.items()}
-
 
     @contextlib.contextmanager
     def store(self):
@@ -281,7 +271,7 @@ class Coefficients:
         target, free = rewrite.condition.impose(reference, {name: self.live(name) for name in names})
         options = self.branch.options
         solved = masked_cg(metric, reference, target, free, rtol=options.cg_rtol,
-                            iterations=options.cg_max_iterations, strict=True, stop=options.cg_stop)[0]
+                            iterations=options.cg_max_iterations, stop=options.cg_stop)
         price = max(0., damage(metric, reference, solved))
         rewrite.apply(solved)
         self.problem.canonicalize(solved)
@@ -349,7 +339,7 @@ class Coefficients:
             reference = {name: self.value(name)}
             solved = masked_cg(metric, reference, {name: reference[name].masked_fill(mask, 0.)},
                                 {name: self.live(name) & ~mask & ~frozen[name]}, rtol=options.cg_rtol,
-                                iterations=options.cg_max_iterations, strict=True, stop=options.cg_stop)[0]
+                                iterations=options.cg_max_iterations, stop=options.cg_stop)
             history.append({"module": name, "deleted": int(mask.sum()),
                             "predicted_fisher_damage": damage(metric, reference, solved)})
             values[name] = solved[name].to(self.device)

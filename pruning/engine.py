@@ -13,15 +13,6 @@ def targets(schedule):
     return [round(min(index * schedule.step_size, schedule.target), 10) for index in range(1, count + 1)]
 
 
-def advance(problem, method, target, index, cfg, recorder):
-    before = problem.remaining()
-    recorder.active["first_solver_call"] = recorder.active["last_solver_call"] = index
-    recorder.active.update(problem.prepare(index))
-    result = method.propose(problem, target, index, recorder.progress)
-    stop = "candidate_exhaustion" if result is None else "no_progress" if problem.remaining() >= before else None
-    return result, index + 1, stop
-
-
 def run_path(problem, method, cfg, recorder):
     """Prune fixed-shape state; evaluate compacted inference copies only at step boundaries."""
     protocol, schedule = cfg.protocol, cfg.schedule
@@ -72,7 +63,12 @@ def run_path(problem, method, cfg, recorder):
         with recorder.step(index, target, rollback=lambda: problem.restore(before)) as active:
             active["starting_removed_percent"] = 100 * (denominator - problem.remaining()) / denominator
             started = time.perf_counter()
-            details, solver_calls, stop = advance(problem, method, target, solver_calls, cfg, recorder)
+            remaining = problem.remaining()
+            active["first_solver_call"] = active["last_solver_call"] = solver_calls
+            active.update(problem.prepare(solver_calls))
+            details = method.propose(problem, target, solver_calls, recorder.progress)
+            solver_calls += 1
+            stop = "candidate_exhaustion" if details is None else "no_progress" if problem.remaining() >= remaining else None
             if details is None:
                 problem.restore(before)
                 active["status"], reason = "no_candidates", stop

@@ -35,18 +35,11 @@ def selected_names(layer, selection):
     return requested
 
 
-def parameter_count(model, layers_count, names):
-    return sum(module.weight.numel() +
-               (module.bias.numel() if module.bias is not None else 0)
+def parameter_count(model, layers_count, names, *, nonzero=False):
+    return sum(int(torch.count_nonzero(parameter)) if nonzero else parameter.numel()
                for layer in decoder_layers(model)[:layers_count]
-               for name, module in linear_layers(layer).items() if name in names)
-
-
-def nonzero_count(model, layers_count, names):
-    return sum(int(torch.count_nonzero(module.weight)) +
-               (int(torch.count_nonzero(module.bias)) if module.bias is not None else 0)
-               for layer in decoder_layers(model)[:layers_count]
-               for name, module in linear_layers(layer).items() if name in names)
+               for name, module in linear_layers(layer).items() if name in names
+               for parameter in (module.weight, module.bias) if parameter is not None)
 
 
 def language_splits(cfg, tokenizer, max_positions):
@@ -97,7 +90,7 @@ class OptProblem(TorchProblem):
         if not set(self.names) <= set(self.accounting_names):
             raise ValueError("accounting_modules must include every pruned module")
         self.total = parameter_count(self.model, self.layers_count, self.accounting_names)
-        self.initial_nonzero = nonzero_count(self.model, self.layers_count, self.names)
+        self.initial_nonzero = parameter_count(self.model, self.layers_count, self.names, nonzero=True)
         self.vocabulary = {}
         if cfg.branch.embedding_head:
             if cfg.branch.candidates == "structure":
@@ -110,12 +103,9 @@ class OptProblem(TorchProblem):
         self.draws = self.estimates = 0
 
     def linear_chains(self):
-        from pruning.nnprune.network import LinearChain
         if self.model.config.model_type == "llama":
             return []
-        return [LinearChain((f"model.decoder.layers.{index}.fc1.weight", f"model.decoder.layers.{index}.fc2.weight"),
-                            (f"model.decoder.layers.{index}.fc1.bias", f"model.decoder.layers.{index}.fc2.bias"),
-                            (layer.activation_fn,))
+        return [((f"model.decoder.layers.{index}.fc1", f"model.decoder.layers.{index}.fc2"), (layer.activation_fn,))
                 for index, layer in enumerate(self.model.model.decoder.layers[:self.layers_count])]
 
     def gated_groups(self):
@@ -169,7 +159,7 @@ class OptProblem(TorchProblem):
     def remaining(self):
         if "pruned_coordinates" in self.extra:
             return self.masked_remaining()
-        current = nonzero_count(self.model, self.layers_count, self.names)
+        current = parameter_count(self.model, self.layers_count, self.names, nonzero=True)
         current += sum(int(torch.count_nonzero(module.weight)) for module in self.vocabulary.values())
         return self.total - (self.initial_nonzero - current)
 

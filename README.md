@@ -222,7 +222,6 @@ pruning/nnprune/structures.py Canonicalization effects and their sufficient cond
 pruning/data.py           Shared language-data sampling
 pruning/evaluation.py     Shared losses, batching, paired statistics and candidate ranking
 pruning/results.py        Scientific curves, step details and checkpoint links; scalar logs go through Forge
-pruning/worker.py         Isolated process adapter for Forge grid execution
 pruning/checkpoints.py    Atomic model saving and loading, independent of compaction
 pruning/baselines/        Pinned authors' programs, evaluation and artifact integrations
 conf/                    All experiment presets
@@ -230,7 +229,7 @@ sources/                 Reference papers, original notes, and archived original
 outputs/                 Runs, caches, checkpoints, figures, historical reports
 ```
 
-There are no internal experiment subprocesses or per-method argument parsers. Subprocesses are used only to launch the authors' external baseline programs and inspect their pinned environments.
+Forge owns process isolation for internal grid experiments. Project subprocess calls launch the authors' external baseline programs, inspect their pinned environments, or query GPU availability; there is no project worker or per-method argument parser.
 
 On this machine, bulky output entries (`outputs/xps`, caches, environments, vendor code and checkpoints) are symlinks into `/mnt/storage/simonelusetti/pruning/outputs/`. Keep the Git-tracked `outputs/plots` and `outputs/reports` directories local. Experiment paths and commands remain the same; new checkpoints go to the storage disk.
 
@@ -257,7 +256,7 @@ The pruning model is offloaded while its inference copy is measured, then restor
 Resource savings are `100 × (1 − compacted / untouched-model measurement)`: 0% is the full model, 50% uses half its memory or operations, and negative values indicate an increase. The dense reference must match the workload, runtime, measurement implementation and representation policy; points without a compatible reference are omitted. Works sharing a model/evaluation setting share plots whatever their calibration. A multi-step method draws its latest run; single-step runs join into one curve from runs sharing the newest run's configuration. Resource curves use successful per-point measurements with a consistent workload; historical percentages and old endpoint timings are not substituted for missing measurements. The general plot reader still supports native baseline results, normalized against `bare_inference` so additional projections and duplicated weights count as overhead. Concurrent hooks serialize plot updates and replace images atomically.
 
 ```bash
-forge grid benchmark=berman --run branch.candidates=weights --run branch.candidates=both
+forge grid --subprocess benchmark=berman --run branch.candidates=weights --run branch.candidates=both
 forge metrics benchmark.name=berman
 forge artifact 'result.json'
 python3 -m pruning.plot_results                          # every setting; or one: opt-125m_wikitext2_2048
@@ -272,4 +271,4 @@ All x axes increase left to right. Lines follow pruning-target order; equal savi
 
 The authorized Berman/OPT grid is launched explicitly with `.venv/bin/python -m pruning.sweeps all`. It creates 111 fresh runs: 80 Singular/submodular jobs (1/8 substeps, both schedules), 11 native Berman jobs, and 10 each for native SparseGPT and SliceGPT. Submodular uses constraint scoring with attention patterns. The nine multi-step jobs run before any single-step job, even when waiting for GPU memory. Native baseline algorithms retain their own iteration schedules; the substep setting is not applied to them. Every evaluated model is saved and profiled. `inventory` only lists jobs; `--reuse` explicitly opts into reusing complete matching saved curves. Creating `outputs/sweep.stop` stops the queue after its current experiment; remove that marker only when authorizing another launch. Full reruns validate newly created run artifacts, not previous completions.
 
-Sweep admission retains GPU-memory gating, priority and stop-file policy. Forge handles configuration composition, run/artifact discovery and execution outcomes; `pruning.worker` preserves one process per experiment. The project still validates requested curve targets and model artifacts before considering a run reusable.
+Sweep admission retains GPU-memory gating, priority and stop-file policy. Forge handles configuration composition, run/artifact discovery, process isolation (`grid(..., subprocess=True)`) and execution outcomes. The project still validates requested curve targets and model artifacts before considering a run reusable. Reuse compares saved configuration values, preserving historical discovery across Forge signature changes; raw signatures are not regenerated. `forge.attach=true` instead selects the latest done run under the current exact signature, without the sweep's scientific completeness checks.

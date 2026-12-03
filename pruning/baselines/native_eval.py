@@ -66,11 +66,8 @@ def load(args, dtype):
 
 def counts(model):
     """Nonzero coefficients inside decoder layers (norms excluded) and in the whole model; ties counted once."""
-    seen, pool, total, size, numel = set(), 0, 0, 0, 0
+    pool, total, size, numel = 0, 0, 0, 0
     for name, parameter in model.named_parameters():
-        if id(parameter) in seen:
-            continue
-        seen.add(id(parameter))
         nonzero = int(torch.count_nonzero(parameter))
         total += nonzero
         numel += parameter.numel()

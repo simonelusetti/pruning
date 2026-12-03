@@ -3,18 +3,10 @@ from __future__ import annotations
 import copy
 import torch
 import torch.nn as nn
-from pruning.evaluation import classification_metrics, supervised_losses
 from pruning.nnprune.canonicalize.attention import canonicalize_attention
 from pruning.nnprune.canonicalize.gated import canonicalize_gated
 from pruning.nnprune.canonicalize.mlp import canonicalize_mlp_tensors
 from pruning.nnprune.network import linear_chains
-
-
-def fisher_subset(data, count, seed, device):
-    generator = torch.Generator(device=data[0].device).manual_seed(seed)
-    indices = torch.randperm(len(data[0]), generator=generator, device=data[0].device)
-    indices = indices[:count] if count is not None else indices
-    return tuple(value[indices].to(device) for value in data)
 
 
 def full(module):
@@ -51,9 +43,6 @@ class TorchProblem:
     def prepare(self, index):
         return {}
 
-    def fisher_data(self, count, seed):
-        return fisher_subset(self.train, count, seed, self.device)
-
     def masked_remaining(self):
         return self.total - sum(int((~mask).sum()) for mask in self.extra["pruned_coordinates"].values())
 
@@ -65,8 +54,7 @@ class TorchProblem:
             gated = self.gated_groups() if hasattr(self, "gated_groups") else []
             attention = self.attention_groups() if hasattr(self, "attention_groups") else []
             self._canonical_groups = (
-                [(names, chain.activations) for chain in chains
-                 if set(names := tuple(weight.rpartition(".")[0] for weight in chain.weights)) <= modules.keys()],
+                [(names, activations) for names, activations in chains if set(names) <= modules.keys()],
                 [group for group in gated if set(group.names) <= modules.keys()],
                 [group for group in attention if set(group.names) <= modules.keys()])
         return self._canonical_groups
@@ -98,28 +86,3 @@ class TorchProblem:
             self.canonicalize(values)
             count += sum(int((nonzero[name] & values[name].eq(0)).sum()) for name in names)
         return count
-
-
-class SupervisedProblem(TorchProblem):
-    def inference_inputs(self, batch_size):
-        from torch.utils.data import DataLoader
-        loader = DataLoader(self.splits["reporting"].dataset, batch_size=batch_size,
-                            generator=torch.Generator().manual_seed(0))
-        x, _ = next(iter(loader))
-        return (x,), {}
-
-    def losses(self, split):
-        estimation = self.cfg.branch.get("estimation", {})
-        return supervised_losses(self.model, self.splits[split], self.device, self.cfg.benchmark.batch_size,
-                                 likelihood=estimation.get("likelihood", "auto"), variance=estimation.get("variance", 1.))
-
-    def metrics(self, split):
-        if self.cfg.branch.get("estimation", {}).get("likelihood", "auto") == "gaussian":
-            return {}
-        return classification_metrics(self.model, self.splits[split], self.device)
-
-    def split_metadata(self, split):
-        data = self.splits[split]
-        count = len(data.dataset) if hasattr(data, "dataset") else len(data[0])
-        return {"dataset": getattr(self, "dataset_name", self.cfg.benchmark.name), "split": split,
-                "count": count, "seed": self.cfg.benchmark.validation_split_seed}

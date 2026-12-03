@@ -11,15 +11,12 @@ from forge import ExperimentStore, Selection, artifacts, compose_cfg, grid
 from forge.commands import GridRunError
 from pruning.compat.configuration import comparable, compatible
 from pruning.compat.results import load_result, saved_curve
-
-ROOT = Path(__file__).resolve().parents[1]
-os.chdir(ROOT)
-os.environ.update(MPLCONFIGDIR='/tmp/pruning-matplotlib', PYTHONUNBUFFERED='1')
+from pruning.paths import ROOT, OUTPUTS
 
 
 def completed(runs=None):
     records = []
-    selections = (ExperimentStore(ROOT / 'outputs').all_selections() if runs is None else
+    selections = (ExperimentStore(OUTPUTS).all_selections() if runs is None else
                   [Selection(run.experiment, [run]) for run in runs])
     for run, _ in artifacts(selections, 'result.json'):
         try:
@@ -31,7 +28,7 @@ def completed(runs=None):
             result = load_result(run)
             if not saved_curve(run.path, result, c):
                 continue
-            records.append((comparable(c), result, f'outputs/xps/{run.signature}'))
+            records.append((comparable(c), str(run.path)))
         except (OSError, ValueError):
             continue
     return records
@@ -42,8 +39,8 @@ def jobs(*, reuse=False):
     pending, skipped = [], []
     common = ['protocol.save_model=true', 'profiling.enabled=true', 'sampling.refresh=fixed', 'validation=false']
     def add(name, args, *, native, cpu, multi, substeps=0, target=0):
-        wanted = comparable(compose_cfg(None, args, config_dir=str(ROOT / 'conf')))
-        match = next((path for config, _, path in previous if compatible(config, wanted)), None)
+        wanted = comparable(compose_cfg(None, args, config_dir=str(ROOT / 'conf'))) if previous else None
+        match = next((path for config, path in previous if compatible(config, wanted)), None)
         if match:
             skipped.append((name, match))
         else:
@@ -96,6 +93,8 @@ def run(mode, *, reuse=False, stop_file=None):
         return
     if mode != 'all':
         pending = [j for j in pending if j['cpu'] == (mode == 'cpu')]
+    os.chdir(ROOT)
+    os.environ.update(MPLCONFIGDIR='/tmp/pruning-matplotlib', PYTHONUNBUFFERED='1')
     stamp(f'{mode} queue: {len(pending)} jobs; {"reuse completed" if reuse else "fresh reruns"}; all single-step jobs last')
     failures = []
     last_wait = 0
@@ -120,18 +119,18 @@ def run(mode, *, reuse=False, stop_file=None):
             index = 0
         job = pending.pop(index)
         wanted = comparable(compose_cfg(None, job['args'], config_dir=str(ROOT / 'conf')))
-        if reuse and any(compatible(config, wanted) for config, _, _ in completed()):
+        if reuse and any(compatible(config, wanted) for config, _ in completed()):
             stamp(f'SKIP {job["name"]}: complete saved curve now exists')
             continue
         stamp(f'START {job["name"]}; {len(pending)} points remain after this one')
         start = time.monotonic()
         try:
-            created = grid('pruning', [], [job['args']], {}, main_module='worker', config_dir=str(ROOT / 'conf'))
+            created = grid(None, [], [job['args']], {}, config_dir=str(ROOT / 'conf'), subprocess=True)
         except GridRunError as error:
             stamp(f'FAILED {job["name"]}: {error.failures}')
             failures.append(job['name'])
         else:
-            if not any(compatible(config, wanted) for config, _, _ in completed(created)):
+            if not any(compatible(config, wanted) for config, _ in completed(created)):
                 stamp(f'INCOMPLETE {job["name"]}: missing required model artifacts or curve targets')
                 failures.append(job['name'])
         stamp(f'END {job["name"]}: seconds={time.monotonic() - start:.1f}')
@@ -145,7 +144,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Authorized Berman/OPT 1/8-substep grid; fresh reruns by default.')
     parser.add_argument('mode', nargs='?', default='inventory', choices=('inventory', 'all', 'cpu', 'gpu'))
     parser.add_argument('--reuse', action='store_true', help='Skip completed matching saved curves instead of rerunning')
-    parser.add_argument('--stop-file', type=Path, default=ROOT / 'outputs' / 'sweep.stop',
+    parser.add_argument('--stop-file', type=Path, default=OUTPUTS / 'sweep.stop',
                         help='If present, stop after the current experiment without launching another')
     args = parser.parse_args()
     run(args.mode, reuse=args.reuse, stop_file=args.stop_file)

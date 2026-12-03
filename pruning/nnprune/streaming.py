@@ -21,9 +21,6 @@ class Store:
         value = self.items[key]
         return value if self.directory is None else torch.load(value, map_location=device, weights_only=True)
 
-    def __contains__(self, key):
-        return key in self.items
-
 
 def kth(chunks, rank, *, chunk_size=8_000_000):
     """Smallest threshold whose count of finite values reaches `rank`.

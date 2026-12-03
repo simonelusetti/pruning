@@ -3,12 +3,13 @@ import gzip
 import struct
 import torch
 import torch.nn as nn
-from pruning.paths import ROOT
-from pruning.models.base import SupervisedProblem
-from pruning.evaluation import tensor_batches
+from torch.utils.data import DataLoader
+from pruning.paths import BASELINE_CACHE, CHECKPOINTS
+from pruning.models.base import TorchProblem
+from pruning.evaluation import classification_metrics, supervised_losses, tensor_batches
 from pruning.nnprune.canonicalize.mlp import canonicalize_linear_chain
-DATA = ROOT / "outputs/cache/native_baselines/berman/mnist"
-CHECKPOINT = ROOT / "outputs/checkpoints/berman/simplenn_mnist_official.pt"
+DATA = BASELINE_CACHE / "berman/mnist"
+CHECKPOINT = CHECKPOINTS / "berman/simplenn_mnist_official.pt"
 
 
 class SimpleNN(nn.Module):
@@ -66,7 +67,7 @@ def test_splits(cfg, count):
     return {"selection": order[:a], "validation": order[a:a + b], "reporting": order[a + b:]}
 
 
-class MnistProblem(SupervisedProblem):
+class MnistProblem(TorchProblem):
     dataset_name = "MNIST"
 
     def __init__(self, cfg):
@@ -83,3 +84,28 @@ class MnistProblem(SupervisedProblem):
         if "pruned_coordinates" in self.extra:
             return self.masked_remaining()
         return self.total - self.initial_nonzero + nonzero(self.model)
+
+    def fisher_data(self, count, seed):
+        generator = torch.Generator(device=self.train[0].device).manual_seed(seed)
+        indices = torch.randperm(len(self.train[0]), generator=generator, device=self.train[0].device)[:count]
+        return tuple(value[indices].to(self.device) for value in self.train)
+
+    def inference_inputs(self, batch_size):
+        loader = DataLoader(self.splits["reporting"].dataset, batch_size=batch_size,
+                            generator=torch.Generator().manual_seed(0))
+        x, _ = next(iter(loader))
+        return (x,), {}
+
+    def losses(self, split):
+        estimation = self.cfg.branch.get("estimation", {})
+        return supervised_losses(self.model, self.splits[split], self.device, self.cfg.benchmark.batch_size,
+                                 likelihood=estimation.get("likelihood", "auto"), variance=estimation.get("variance", 1.))
+
+    def metrics(self, split):
+        if self.cfg.branch.get("estimation", {}).get("likelihood", "auto") == "gaussian":
+            return {}
+        return classification_metrics(self.model, self.splits[split], self.device)
+
+    def split_metadata(self, split):
+        return {"dataset": self.dataset_name, "split": split, "count": len(self.splits[split].dataset),
+                "seed": self.cfg.benchmark.validation_split_seed}

@@ -14,12 +14,16 @@ from pruning.compat import attention as api
 IMPLEMENTATION = hashlib.sha256(Path(__file__).read_bytes() + api.IMPLEMENTATION.encode()).hexdigest()[:16]
 
 
-def projection(module, rows, *, bias=True):
-    result = nn.Linear(module.in_features, len(rows), bias=bias and module.bias is not None,
-                       device=module.weight.device, dtype=module.weight.dtype)
-    result.weight.copy_(module.weight[rows])
-    if result.bias is not None:
-        result.bias.copy_(module.bias[rows])
+@torch.no_grad()
+def slice_linear(module, index, axis=0):
+    index = index.to(module.weight.device)
+    weight = module.weight[index] if axis == 0 else module.weight[:, index]
+    bias = module.bias if module.bias is None or axis == 1 else module.bias[index]
+    result = nn.Linear(weight.shape[1], weight.shape[0], bias=bias is not None,
+                       device=weight.device, dtype=weight.dtype)
+    result.weight.copy_(weight)
+    if bias is not None:
+        result.bias.copy_(bias)
     return result
 
 
@@ -30,23 +34,23 @@ class HeadGroup(nn.Module):
         self.q_width, self.v_width = len(queries[0]), len(values[0])
         self.register_buffer("head_indices", torch.tensor(heads, device=module.q_proj.weight.device))
         q_rows, v_rows = torch.cat(queries), torch.cat(values)
-        self.v_proj = projection(module.v_proj, v_rows)
-        self.q_proj = self.k_proj = None
+        self.q_proj = self.k_proj = self.v_proj = None
         if kind == "constant_value":
             output = getattr(module, "o_proj", getattr(module, "out_proj", None))
             constant = (output.weight[:, v_rows].reshape(output.out_features, self.heads, self.v_width)
-                        * self.v_proj.bias.reshape(1, self.heads, self.v_width)).sum(-1).T.contiguous()
+                        * module.v_proj.bias[v_rows].reshape(1, self.heads, self.v_width)).sum(-1).T.contiguous()
             self.register_buffer("constant", constant.detach())
-            self.v_proj = None
-        elif kind == "constant_query":
+        else:
+            self.v_proj = slice_linear(module.v_proj, v_rows)
+        if kind == "constant_query":
             self.k_proj = nn.Linear(module.k_proj.in_features, self.heads, bias=False,
                                     device=module.k_proj.weight.device, dtype=module.k_proj.weight.dtype)
             weight = module.k_proj.weight[q_rows].reshape(self.heads, self.q_width, -1)
             bias = module.q_proj.bias[q_rows].reshape(self.heads, self.q_width)
             self.k_proj.weight.copy_((bias.unsqueeze(-1) * weight).sum(1))
         elif kind == "standard":
-            self.q_proj = projection(module.q_proj, q_rows)
-            self.k_proj = projection(module.k_proj, q_rows)
+            self.q_proj = slice_linear(module.q_proj, q_rows)
+            self.k_proj = slice_linear(module.k_proj, q_rows)
             if rotary:
                 self.register_buffer("rotary_indices", torch.stack(queries).remainder(head_dim))
 
@@ -58,38 +62,36 @@ class HeadGroup(nn.Module):
                 valid = mask.any(-1) if mask.dtype == torch.bool else ~mask.isneginf().all(-1)
                 return (valid[..., None] * values[None, :, None, :]).sum(1)
             return values.sum(0)
-        else:
-            value = self.v_proj(hidden).view(batch, length, self.heads, self.v_width).transpose(1, 2)
-            if self.kind == "uniform" and mask is None:
-                counts = torch.arange(1, length + 1, device=value.device, dtype=torch.float32)
-                accumulated = value.to(torch.float32) if value.dtype in (torch.float16, torch.bfloat16) else value
-                output = (accumulated.cumsum(2) / counts[None, None, :, None]).to(value.dtype)
+        value = self.v_proj(hidden).view(batch, length, self.heads, self.v_width).transpose(1, 2)
+        if self.kind == "uniform" and mask is None:
+            counts = torch.arange(1, length + 1, device=value.device, dtype=torch.float32)
+            accumulated = value.to(torch.float32) if value.dtype in (torch.float16, torch.bfloat16) else value
+            output = (accumulated.cumsum(2) / counts[None, None, :, None]).to(value.dtype)
+        elif self.kind == "standard":
+            query = self.q_proj(hidden).view(batch, length, self.heads, self.q_width).transpose(1, 2)
+            key = self.k_proj(hidden).view(batch, length, self.heads, self.q_width).transpose(1, 2)
+            if self.rotary:
+                cos, sin = (part[..., self.rotary_indices].movedim(-2, 1) for part in positions)
+                def rotate(tensor):
+                    left, right = tensor.chunk(2, -1)
+                    return tensor * cos + torch.cat((-right, left), -1) * sin
+                query, key = rotate(query), rotate(key)
+            # Preserve the original head scaling after deleting score coordinates.
+            query = query * scaling
+            if hasattr(F, "scaled_dot_product_attention"):
+                # Equal temporary widths keep fused SDPA eligible; stored projections stay compact.
+                width = max(self.q_width, self.v_width)
+                query, key = (F.pad(tensor, (0, width - self.q_width)) for tensor in (query, key))
+                value = F.pad(value, (0, width - self.v_width))
+                output = F.scaled_dot_product_attention(query, key, value, attn_mask=mask,
+                                                       is_causal=mask is None, scale=1.)[..., :self.v_width]
             else:
-                if self.kind == "standard":
-                    query = self.q_proj(hidden).view(batch, length, self.heads, self.q_width).transpose(1, 2)
-                    key = self.k_proj(hidden).view(batch, length, self.heads, self.q_width).transpose(1, 2)
-                    if self.rotary:
-                        cos, sin = (part[..., self.rotary_indices].movedim(-2, 1) for part in positions)
-                        def rotate(tensor):
-                            left, right = tensor.chunk(2, -1)
-                            return tensor * cos + torch.cat((-right, left), -1) * sin
-                        query, key = rotate(query), rotate(key)
-                    # Preserve the original head scaling after deleting score coordinates.
-                    query = query * scaling
-                    if hasattr(F, "scaled_dot_product_attention"):
-                        # Equal temporary widths keep fused SDPA eligible; stored projections stay compact.
-                        width = max(self.q_width, self.v_width)
-                        query, key = (F.pad(tensor, (0, width - self.q_width)) for tensor in (query, key))
-                        value = F.pad(value, (0, width - self.v_width))
-                        output = F.scaled_dot_product_attention(query, key, value, attn_mask=mask,
-                                                               is_causal=mask is None, scale=1.)[..., :self.v_width]
-                    else:
-                        output = self.aggregate(query @ key.transpose(-1, -2), value, mask)
-                else:
-                    scores = hidden.new_zeros((batch, self.heads, 1, length))
-                    if self.kind == "constant_query":
-                        scores = self.k_proj(hidden).transpose(1, 2).unsqueeze(2) * scaling
-                    output = self.aggregate(scores.expand(-1, -1, length, -1), value, mask)
+                output = self.aggregate(query @ key.transpose(-1, -2), value, mask)
+        else:
+            scores = hidden.new_zeros((batch, self.heads, 1, length))
+            if self.kind == "constant_query":
+                scores = self.k_proj(hidden).transpose(1, 2).unsqueeze(2) * scaling
+            output = self.aggregate(scores.expand(-1, -1, length, -1), value, mask)
         if head_mask is not None:
             output = output * head_mask[self.head_indices][None, :, None, None]
         return output.transpose(1, 2).reshape(batch, length, -1)
@@ -205,11 +207,7 @@ def compact_attention(module):
         if kind != "constant_value":
             columns.extend(values)
     keep = torch.cat(columns) if columns else torch.empty(0, device=query.weight.device, dtype=torch.long)
-    smaller_output = nn.Linear(len(keep), output.out_features, bias=output.bias is not None,
-                               device=output.weight.device, dtype=output.weight.dtype)
-    smaller_output.weight.copy_(output.weight[:, keep])
-    if output.bias is not None:
-        smaller_output.bias.copy_(output.bias)
+    smaller_output = slice_linear(output, keep, 1)
     return CompactAttention(module, groups, smaller_output, rotary, head_dim).eval()
 
 
@@ -219,7 +217,7 @@ def metadata(model):
     score_width = sum(group.heads * (group.q_width if group.kind == "standard" else int(group.kind == "constant_query"))
                       for layer in layers for group in layer.groups)
     value_width = sum(group.heads * group.v_width for layer in layers for group in layer.groups if group.kind != "constant_value")
-    return {**({"attention_backend": "compacted"} if layers else {}),
+    return {**({"attention_execution": "compacted"} if layers else {}),
             "attention_layers_compacted": len(layers),
             "attention_heads_removed": sum(layer.original_heads - sum(group.heads for group in layer.groups
                                                                       if group.kind != "constant_value") for layer in layers),

@@ -167,8 +167,7 @@ def measure_model(model, args, kwargs, device, compaction, settings):
                     error = float((actual - reference).abs().max())
                     verified = torch.allclose(actual, reference, rtol=rtol, atol=atol)
                     result.update({**representation, **measurements, "output_dtype": str(actual.dtype),
-                                   "attention_backend": representation.get("attention_backend",
-                                       getattr(getattr(copy, "config", None), "_attn_implementation", None)),
+                                   "attention_backend": getattr(getattr(copy, "config", None), "_attn_implementation", None),
                                    "verification": {"passed": verified, "max_absolute_error": error, "rtol": rtol, "atol": atol}})
                     if not verified:
                         raise ValueError(f"Compacted output differs from the pruned model: max absolute error {error:g}")

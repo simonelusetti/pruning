@@ -13,6 +13,7 @@ hydra:
   searchpath: [pkg://pruning.compat.conf]
 forge:
   store: null
+  attach: false
   on_finish: [python3, pruning/plot_results.py]
   tags:
   - pruning

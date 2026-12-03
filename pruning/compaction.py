@@ -14,6 +14,7 @@ from torch import nn
 from pruning.nnprune.network import independent_linears, linear_pairs
 from pruning.nnprune import network
 from pruning import attention_compaction
+from pruning.attention_compaction import slice_linear
 
 IMPLEMENTATION = hashlib.sha256(Path(__file__).read_bytes() + Path(network.__file__).read_bytes()
                                 + attention_compaction.IMPLEMENTATION.encode()).hexdigest()[:16]
@@ -54,28 +55,12 @@ def silent(module):
 
 
 @torch.no_grad()
-def shrink_linear(module, keep, dim):
-    keep = keep.cpu()
-    weight = module.weight.cpu()
-    weight = weight[keep] if dim == 0 else weight[:, keep]
-    bias = module.bias if module.bias is None or dim == 1 else module.bias.cpu()[keep]
-    smaller = nn.Linear(weight.shape[1], weight.shape[0], bias=bias is not None, dtype=weight.dtype)
-    smaller.weight.copy_(weight)
-    if bias is not None:
-        smaller.bias.copy_(bias)
-    return smaller
-
-
-@torch.no_grad()
 def compact_chain(container, indices):
     for first, second in zip(indices, indices[1:]):
         keep = ~container[second].weight.eq(0).all(0)
         if not keep.all():
-            device = keep.device
-            container[first] = shrink_linear(container[first], keep, 0)
-            container[second] = shrink_linear(container[second], keep, 1)
-            container[first].to(device)
-            container[second].to(device)
+            container[first] = slice_linear(container[first], keep)
+            container[second] = slice_linear(container[second], keep, 1)
 
 
 @torch.no_grad()
@@ -97,9 +82,9 @@ def _slim_pass(model):
             if bool(block.act_fn(gate.weight.new_zeros(1)).eq(0).all()):
                 dead |= silent(gate)
             if dead.any():
-                block.gate_proj = shrink_linear(gate, ~dead, 0)
-                block.up_proj = shrink_linear(up, ~dead, 0)
-                block.down_proj = shrink_linear(down, ~dead, 1)
+                block.gate_proj = slice_linear(gate, ~dead)
+                block.up_proj = slice_linear(up, ~dead)
+                block.down_proj = slice_linear(down, ~dead, 1)
     return model
 
 

@@ -18,7 +18,7 @@ from omegaconf import OmegaConf
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
 from pruning.baselines.specs import DATA_SOURCES, SPECS
-from pruning.models.opt import language_splits
+from pruning.models.opt import decoder_layers, language_splits
 from pruning.paths import BASELINE_CACHE, BASELINE_VENDOR, CHECKPOINTS, MODEL_CACHE, ROOT
 from pruning.engine import targets
 from pruning.evaluation import loss_change
@@ -208,9 +208,6 @@ class NativeProblem:
 
 
 class NativeMethod:
-    def __init__(self, problem):
-        self.problem = problem
-
     def propose(self, problem, target, index, progress):
         step = problem.work / f"step_{index + 1}"
         output = step / "model"
@@ -280,8 +277,8 @@ def weight_share(model):
     config = AutoConfig.from_pretrained(model, cache_dir=MODEL_CACHE)
     with torch.device("meta"):
         network = AutoModelForCausalLM.from_config(config)
-    layers = network.model.decoder.layers if config.model_type == "opt" else network.model.layers
-    pruned = sum(module.weight.numel() for layer in layers for module in layer.modules() if isinstance(module, torch.nn.Linear))
+    pruned = sum(module.weight.numel() for layer in decoder_layers(network)
+                 for module in layer.modules() if isinstance(module, torch.nn.Linear))
     return pruned / sum(parameter.numel() for parameter in network.parameters())
 
 

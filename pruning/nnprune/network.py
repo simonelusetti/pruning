@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
 from functools import partial
 import warnings
 import torch
 from torch import nn
 from torch.fx import symbolic_trace
+
+ACTIVATIONS = (nn.ReLU, nn.Sigmoid, nn.Tanh, nn.GELU, nn.SiLU, nn.LeakyReLU, nn.Identity)
 
 
 def parameter_name(module, suffix):
@@ -27,23 +28,15 @@ def independent_linears(model):
 def linear_pairs(model, independent=None):
     """Recognized MLP edges, shared by fixed-shape canonicalization and physical compaction."""
     independent = independent or independent_linears(model)
-    activations = (nn.ReLU, nn.Sigmoid, nn.Tanh, nn.GELU, nn.SiLU, nn.LeakyReLU, nn.Identity)
     for block in model.modules():
         if isinstance(block, nn.Sequential):
             layers, keys = block._modules, list(block._modules)
             for left, middle, right in zip(keys, keys[1:], keys[2:]):
-                if independent(layers[left], layers[right]) and isinstance(layers[middle], activations):
+                if independent(layers[left], layers[right]) and isinstance(layers[middle], ACTIVATIONS):
                     yield block._modules, (left, right), (layers[middle],)
         elif all(hasattr(block, key) for key in ("fc1", "fc2", "activation_fn")):
             if independent(block.fc1, block.fc2):
                 yield block._modules, ("fc1", "fc2"), (block.activation_fn,)
-
-
-@dataclass
-class LinearChain:
-    weights: tuple[str, ...]
-    biases: tuple[str | None, ...]
-    activations: tuple
 
 
 def linear_chains(model):
@@ -56,7 +49,6 @@ def linear_chains(model):
     calls = Counter(node.target for node in graph.nodes if node.op == "call_module")
     owners = Counter(id(parameter) for module in modules.values()
                      for parameter in module.parameters(recurse=False))
-    activations = (nn.ReLU, nn.Sigmoid, nn.Tanh, nn.GELU, nn.SiLU, nn.LeakyReLU, nn.Identity)
     functions = {torch.relu, torch.sigmoid, torch.tanh, torch.nn.functional.relu,
                  torch.nn.functional.gelu, torch.nn.functional.silu,
                  torch.nn.functional.leaky_relu}
@@ -67,7 +59,7 @@ def linear_chains(model):
         if len(first.users) != 1:
             continue
         activation = next(iter(first.users))
-        if activation.op == "call_module" and isinstance(modules[activation.target], activations):
+        if activation.op == "call_module" and isinstance(modules[activation.target], ACTIVATIONS):
             function = modules[activation.target]
         elif activation.op == "call_function" and activation.target in functions:
             function = partial(activation.target, **activation.kwargs)
@@ -94,13 +86,12 @@ def linear_chains(model):
     for name in pairs:
         if name in successors:
             continue
-        weights, biases, functions = [], [], []
+        names, functions = [], []
         while True:
-            weights.append(f"{name}.weight")
-            biases.append(f"{name}.bias" if modules[name].bias is not None else None)
+            names.append(name)
             if name not in pairs:
                 break
             name, function = pairs[name]
             functions.append(function)
-        chains.append(LinearChain(tuple(weights), tuple(biases), tuple(functions)))
+        chains.append((tuple(names), tuple(functions)))
     return chains

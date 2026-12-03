@@ -339,10 +339,6 @@ class Pruner:
         if self.extended:
             problem.extra["attention_constraints"] = True
 
-    def structures(self, unit):
-        return (self.co.structures(unit[1], nested=True, constrain_key_bias=self.branch.moduel_damage == "sum")
-                if self.branch.candidates != "weights" else [])
-
     def weight_substep(self, group, store, quota, history):
         """One substep: score candidates, select deletions by one quota threshold, then compensate and clean up."""
         co, device, metrics = self.co, self.co.problem.device, {}
@@ -372,7 +368,8 @@ class Pruner:
         co = self.co
         modules, metrics = {}, {}
         rewrites = []
-        structures = {unit[0]: self.structures(unit) for unit in group}
+        structures = {names: co.structures(pattern, nested=True, constrain_key_bias=self.branch.moduel_damage == "sum")
+                      for names, pattern in group}
         constraint_costs = {} if self.branch.moduel_damage == "constraint" else None
         for names, pattern in group:
             if self.extended and isinstance(pattern, AttentionGroup):

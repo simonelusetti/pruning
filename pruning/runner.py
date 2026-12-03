@@ -71,20 +71,6 @@ def validate(cfg):
         raise ValueError("evaluation, activation, and B batch sizes must be positive")
 
 
-def problem_for(cfg, options):
-    if cfg.benchmark.family in {"opt", "llama"}:
-        from pruning.models.opt import OptProblem
-        return OptProblem(cfg, options)
-    from pruning.models.mnist import MnistProblem
-    return MnistProblem(cfg)
-
-
-def method_for(cfg, problem, options):
-    from pruning.methods.pruning import Pruner
-    branch = OmegaConf.merge(OmegaConf.to_container(cfg.branch, resolve=True), {"options": options})
-    return Pruner(problem, branch)
-
-
 def run_experiment(cfg, run):
     validate(cfg)
     if cfg.protocol.get("mode") == "paper":
@@ -102,12 +88,19 @@ def run_experiment(cfg, run):
         from pruning.baselines.native import NativeMethod, NativeProblem
         problem = NativeProblem(cfg, run)
         recorder = Recorder(run, {**metadata, **problem.metadata})
-        return run_path(problem, NativeMethod(problem), cfg, recorder)
+        return run_path(problem, NativeMethod(), cfg, recorder)
     options = OmegaConf.merge(
         OmegaConf.to_container(cfg.benchmark.get("methods", {}).get(cfg.branch.name, OmegaConf.create({})), resolve=True),
         OmegaConf.to_container(cfg.branch.options, resolve=True))
-    problem = problem_for(cfg, options)
-    method = method_for(cfg, problem, options)
+    if cfg.benchmark.family in {"opt", "llama"}:
+        from pruning.models.opt import OptProblem
+        problem = OptProblem(cfg, options)
+    else:
+        from pruning.models.mnist import MnistProblem
+        problem = MnistProblem(cfg)
+    from pruning.methods.pruning import Pruner
+    branch = OmegaConf.merge(OmegaConf.to_container(cfg.branch, resolve=True), {"options": options})
+    method = Pruner(problem, branch)
     metadata["experiment_generation"] = "attention-constraints-v1"
     if method.extended:
         metadata["constraint_implementation"] = "fixed-realizations-v1"

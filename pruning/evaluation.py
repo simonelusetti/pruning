@@ -6,15 +6,10 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 
-def paired(values, reference):
-    difference = values.double() - reference.double()
-    return float(difference.mean()), (float(difference.std(unbiased=True) / math.sqrt(len(difference)))
-                                     if len(difference) > 1 else math.inf)
-
-
 def loss_change(values, reference):
-    mean, se = paired(values, reference)
-    return {"loss": float(values.mean()), "delta": mean, "se": se, "variance": float(values.var()),
+    difference = values.double() - reference.double()
+    se = float(difference.std(unbiased=True) / math.sqrt(len(difference))) if len(difference) > 1 else math.inf
+    return {"loss": float(values.mean()), "delta": float(difference.mean()), "se": se, "variance": float(values.var()),
             "damage_percent": 100 * (float(values.mean() / reference.mean()) - 1)}
 
 

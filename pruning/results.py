@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+import json
 import math
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from pruning.checkpoints import save_model
-from pruning.baselines.result_artifacts import write_json
 from pruning.compat.results import result_payload
 
 
@@ -22,7 +22,10 @@ class Recorder:
         self.active = None
 
     def write(self):
-        write_json(self.run.path / "result.json", result_payload(self.result))
+        path = self.run.path / "result.json"
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(result_payload(self.result), indent=2) + "\n")
+        temporary.replace(path)
 
     @contextmanager
     def step(self, index, target, *, rollback=lambda: None):
