@@ -93,8 +93,9 @@ class OptProblem(TorchProblem):
         self.initial_nonzero = parameter_count(self.model, self.layers_count, self.names, nonzero=True)
         self.vocabulary = {}
         if cfg.branch.embedding_head:
-            if cfg.branch.candidates == "structure":
-                raise ValueError("embedding_head needs scalar candidates; disable it for candidates=structure")
+            if cfg.branch.candidates == "structure" and not any(
+                    key in cfg.get('sharing', {}) for key in ('parameter', 'row', 'column', 'matrix')):
+                raise ValueError("embedding_head needs scalar candidates or parameter/row/column/matrix sharing; otherwise disable it")
             self.vocabulary = vocabulary_modules(self.model)
             self.total += sum(module.weight.numel() for module in self.vocabulary.values())
             self.initial_nonzero += sum(int(torch.count_nonzero(module.weight)) for module in self.vocabulary.values())

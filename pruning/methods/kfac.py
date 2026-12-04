@@ -16,6 +16,7 @@ from pruning.nnprune.streaming import Store
 from pruning.paths import SCRATCH
 from pruning.models.opt import decoder_layers
 from pruning.nnprune.structures import neuron_structures, gated_structure, attention_structures
+from pruning.nnprune import sharing
 
 
 def validate(branch):
@@ -108,7 +109,24 @@ class Coefficients:
         for group in self.gated + self.attention:
             units.append((group.names, group))
             used.update(group.names)
-        return units + ([((name,), None) for name in self.modules if name not in used] if self.branch.candidates == "both" else [])
+        units += ([((name,), None) for name in self.modules if name not in used]
+                  if self.branch.candidates == "both" or self.branch.get('sharing') else [])
+        if self.branch.get('sharing', {}).get('matrix') == 'local':
+            merged = []
+            for names, pattern in units:
+                patterns = [pattern]
+                while True:
+                    parents = {name.rpartition('.')[0] for name in names}
+                    matches = [index for index, (other, _) in enumerate(merged)
+                               if parents & {name.rpartition('.')[0] for name in other}]
+                    if not matches:
+                        break
+                    for index in reversed(matches):
+                        other, previous = merged.pop(index)
+                        names, patterns = (*other, *names), [*previous, *patterns]
+                merged.append((names, patterns))
+            units = merged
+        return units
 
     def module_groups(self, units):
         """Solve units grouped by parent module in forward order, for module curvature or factor streaming."""
@@ -121,6 +139,9 @@ class Coefficients:
 
     def structures(self, pair, *, nested=False, constrain_key_bias=True):
         """Canonicalization effects and their sufficient conditions, shared with automatic cleanup."""
+        if isinstance(pair, list):
+            return [structure for pattern in pair for structure in self.structures(
+                pattern, nested=nested, constrain_key_bias=constrain_key_bias)]
         parameters = {name: (module.weight, module.bias) for name, module in self.modules.items()}
         if isinstance(pair, GatedGroup):
             return [gated_structure(parameters, pair.names)]
@@ -140,7 +161,8 @@ class Coefficients:
             current.update({name: value.double() for name, value in values.items()})
             if self.canonicalization:
                 self.problem.canonicalize(current)
-        return sum(int((self.initial[name] & current[name].eq(0).to(self.device)).sum()) for name in names)
+        edges = [(a, b) for a, b in self.problem.extra.get('sharing', ()) if a.name in current and b.name in current]
+        return sharing.removed(current, self.initial, edges)
 
     def size(self, names):
         return sum(self.initial[name].numel() for name in names)
@@ -172,6 +194,17 @@ class Coefficients:
             masks[parameter_name(name, "weight")] = retained[:, :module.in_features]
             if module.bias is not None:
                 masks[parameter_name(name, "bias")] = retained[:, -1]
+        edges = self.problem.extra.get('sharing', ())
+        if edges:
+            shared_names = {part.name for edge in edges for part in edge}
+            parameters = {name: full(self.modules[name]).to(self.device) for name in shared_names}
+            edges = self.problem.extra['sharing'] = sharing.retained(edges, parameters)
+            self.problem.extra['shared_parameters'] = sharing.removed(parameters, self.initial, edges) - sharing.removed(
+                parameters, self.initial)
+        else:
+            self.problem.extra['shared_parameters'] = 0
+        if self.branch.get('sharing'):
+            self.problem.model._pruning_sharing = {'edges': list(edges)}
 
     def required(self, target, names=None):
         """New removals needed to reach `target`: model-wide, or within the given unit's modules."""
@@ -263,25 +296,31 @@ class Coefficients:
                 "predicted_fisher_damage": sum(row["predicted_fisher_damage"] for row in history)}
 
     def metric(self, store, names, *, inverses, unrestricted=False):
+        connected = sharing.closure(names, self.problem.extra.get('sharing', ()))
+        names = [name for name in self.modules if name in connected]
         return KFAC({name: tuple(factor.to(self.problem.device) for factor in store.get(name, self.problem.device)) for name in names},
                     inverses=inverses, live=None if unrestricted else {name: self.live(name) for name in names})
 
     def prepare_rewrite(self, names, rewrite, metric):
         reference = {name: self.value(name) for name in names}
         target, free = rewrite.condition.impose(reference, {name: self.live(name) for name in names})
+        previous = [(a, b) for a, b in self.problem.extra.get('sharing', ()) if a.name in reference and b.name in reference]
+        edges = (*previous, *rewrite.condition.edges)
+        equalities = sharing.Equalities(edges, {name: value.shape for name, value in reference.items()}, self.problem.device) if edges else None
         options = self.branch.options
         solved = masked_cg(metric, reference, target, free, rtol=options.cg_rtol,
-                            iterations=options.cg_max_iterations, stop=options.cg_stop)
+                            iterations=options.cg_max_iterations, stop=options.cg_stop, equalities=equalities)
         price = max(0., damage(metric, reference, solved))
         rewrite.apply(solved)
         self.problem.canonicalize(solved)
-        gain = sum(int((self.initial[name].to(value.device) & value.eq(0)).sum()) -
-                   int((self.initial[name].to(value.device) & reference[name].eq(0)).sum())
-                   for name, value in solved.items())
+        gain = sharing.removed(solved, self.initial, edges) - sharing.removed(reference, self.initial, previous)
         return {"name": rewrite.name, "values": {name: value.cpu() for name, value in solved.items()},
-                "gain": gain, "price": price}
+                "gain": gain, "price": price, 'sharing': sharing.retained(edges, solved)}
 
     def apply_rewrite(self, unit, prepared, history):
+        if prepared['sharing']:
+            kept = [(a, b) for a, b in self.problem.extra.get('sharing', ()) if a.name not in unit[0] and b.name not in unit[0]]
+            self.problem.extra['sharing'] = [*kept, *prepared['sharing']]
         self.cleanup_step(prepared["values"])
         # A basis change can restore old coordinate zeros; charge their net cost and retain the new representation.
         for name in unit[0]:
@@ -292,7 +331,17 @@ class Coefficients:
 
     def parameter_costs(self, name, metric, value=None):
         value = self.value(name) if value is None else value
-        return .5 * value.square() * (1 / metric.inverse_diagonal(name))
+        costs = .5 * value.square() * (1 / metric.inverse_diagonal(name))
+        edges = [(a, b) for a, b in self.problem.extra.get('sharing', ()) if a.name in metric.factors and b.name in metric.factors]
+        if edges:
+            values = {key: self.value(key) for key in metric.factors}
+            all_costs = {key: costs if key == name else .5 * tensor.square() / metric.inverse_diagonal(key)
+                         for key, tensor in values.items()}
+            graph = sharing.Equalities(edges, {key: tensor.shape for key, tensor in values.items()}, self.problem.device)
+            totals = graph.totals(graph.gather(all_costs))
+            graph.install(all_costs, totals[graph.groups])
+            costs = all_costs[name]
+        return costs
 
     def constraint_costs(self, constraint, metric):
         """Joint zero-cut damage; cleanup-only parameters are not constrained or charged."""
@@ -306,7 +355,7 @@ class Coefficients:
         weights = blocks(metric.inverses[constraint.name][0], constraint.index)
         return structure_costs(b @ value, value, weights, constraint)
 
-    def compensate_and_cleanup(self, unit, chunks, chosen, structures, metric, history):
+    def compensate_and_cleanup(self, unit, chunks, chosen, structures, metric, history, *, new_sharing=()):
         """Compensation substep and cleanup step for one solve unit's selected deletion set. Return the number of
         structural cuts. The rest of a cut structure is frozen (cleanup removes it, so it
         does not compensate); a row cut keeps its bias free, the constant cleanup then folds."""
@@ -331,18 +380,34 @@ class Coefficients:
                 members = (picked & chunk["condition"].eq(index)).nonzero().flatten()
                 structures[structure].conditions[condition].impose(deleted, frozen, members)
         values, options = {}, self.branch.options
-        for name in names:
+        pending = set(names)
+        while pending:
+            name = next(name for name in names if name in pending)
+            connected = sharing.closure((name,), self.problem.extra.get('sharing', ()))
+            pending.difference_update(connected)
             # A structural cut also constrains initially zero coefficients that compensation may have made nonzero.
-            mask = deleted[name] & self.live(name)
-            if not mask.any():
+            selected = {key: deleted[key] & self.live(key) for key in connected if key in deleted}
+            if not any(mask.any() for mask in selected.values()) and not any(a.name in connected or b.name in connected
+                                                                            for a, b in new_sharing):
                 continue
-            reference = {name: self.value(name)}
-            solved = masked_cg(metric, reference, {name: reference[name].masked_fill(mask, 0.)},
-                                {name: self.live(name) & ~mask & ~frozen[name]}, rtol=options.cg_rtol,
-                                iterations=options.cg_max_iterations, stop=options.cg_stop)
-            history.append({"module": name, "deleted": int(mask.sum()),
+            reference = {key: self.value(key) for key in self.modules if key in connected}
+            selected = {key: selected.get(key, torch.zeros_like(value, dtype=torch.bool)) for key, value in reference.items()}
+            free = {key: self.live(key) & ~selected[key] & ~frozen.get(key, torch.zeros_like(mask))
+                    for key, mask in selected.items()}
+            edges = [(a, b) for a, b in self.problem.extra.get('sharing', ()) if a.name in reference and b.name in reference]
+            equalities = sharing.Equalities(edges, {key: value.shape for key, value in reference.items()}, self.problem.device) if edges else None
+            if equalities is not None:
+                cleanup_only = {key: frozen.get(key, torch.zeros_like(mask)) & ~mask for key, mask in selected.items()}
+                edges = equalities.without(cleanup_only)
+                untouched = [(a, b) for a, b in self.problem.extra['sharing'] if a.name not in reference and b.name not in reference]
+                self.problem.extra['sharing'] = [*untouched, *edges]
+                equalities = sharing.Equalities(edges, {key: value.shape for key, value in reference.items()}, self.problem.device) if edges else None
+            solved = masked_cg(metric, reference, {key: value.masked_fill(selected[key], 0.) for key, value in reference.items()},
+                                free, rtol=options.cg_rtol, iterations=options.cg_max_iterations,
+                                stop=options.cg_stop, equalities=equalities)
+            history.append({"module": ','.join(reference), "deleted": sum(int(mask.sum()) for mask in selected.values()),
                             "predicted_fisher_damage": damage(metric, reference, solved)})
-            values[name] = solved[name].to(self.device)
+            values.update({key: value.to(self.device) for key, value in solved.items()})
             del reference, solved
         self.cleanup_step(values)
         # Cleanup retires whole structures, including their initially zero coefficients.

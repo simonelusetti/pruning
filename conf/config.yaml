@@ -7,6 +7,7 @@ defaults:
 - runtime: default
 - compaction: csr
 - profiling: default
+- sharing: default
 - _self_
 validation: ${oc.select:protocol.validation,true}
 hydra:

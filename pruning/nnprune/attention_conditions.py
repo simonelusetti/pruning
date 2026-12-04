@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from functools import partial
-import itertools
 import torch
 from pruning.nnprune.structures import Assignment, FixedCondition, CanonicalRewrite
 
@@ -29,7 +28,7 @@ def _apply(kind, names, index, parameters, basis=None):
     q, k, v, o = names
     index = index.to(parameters[q].device)
     fan, width = parameters[o].shape[0], parameters[q].shape[0]
-    if kind in {"value_null", "head_cancel"}:
+    if kind == "value_null":
         if parameters[v].shape[1] > fan and parameters[o].shape[1] > width:
             parameters[o][:, width].add_(parameters[o][:, index] @ parameters[v][index, fan])
         for name in (q, k, v):
@@ -50,12 +49,6 @@ def _apply(kind, names, index, parameters, basis=None):
             parameters[k][index] = rotation.T @ parameters[k][index]
             parameters[q][index[-1]] = 0
             parameters[k][index[-1]] = 0
-    elif kind == "head_merge":
-        left, right = index.chunk(2)
-        parameters[o][:, left] += parameters[o][:, right]
-        parameters[o][:, right] = 0
-        for name in (q, k, v):
-            parameters[name][right] = 0
     elif kind == "query_key_null":
         parameters[q][index] = 0
         parameters[k][index] = 0
@@ -145,10 +138,3 @@ def attention_rewrites(parameters, group):
                 target = key.clone()
                 target[:, :fan] -= bias @ ((bias.T @ key[:, :fan]) / bias.square().sum())
                 yield make("query_bias", index, (Assignment(k, 0, index, target),))
-    for left, right in itertools.combinations(rows, 2):
-        index = torch.cat((left, right))
-        assignments = tuple(Assignment(name, 0, index, ((parameters[name][left] + parameters[name][right]) / 2).repeat(2, 1))
-                            for name in (q, k, v))
-        yield make("head_merge", index, assignments)
-        output = (parameters[o][:, left] - parameters[o][:, right]) / 2
-        yield make("head_cancel", index, (*assignments, Assignment(o, 1, index, torch.cat((output, -output), 1))))

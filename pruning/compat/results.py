@@ -219,6 +219,9 @@ def legend_settings(names, runs):
             "damage_reference": f"{branch.damage_reference} reference" if "damage_reference" in branch else None,
             "moduel_damage": f"{branch.moduel_damage} damage" if "moduel_damage" in branch else None,
             "constraint_patterns": f"{branch.constraint_patterns} constraints" if "constraint_patterns" in branch else None,
+            'sharing': ('sharing ' + (', '.join(f'{key} {value}' for key, value in sorted(cfg.sharing.items())) or 'off')
+                        if 'sharing' in cfg else 'legacy head sharing' if branch.get('moduel_damage') == 'constraint'
+                        and branch.get('constraint_patterns') == 'attention' else 'sharing off') if branch.name == 'joint_submodular' else None,
             "substeps": f"{substeps} substep" + ("s" if substeps != 1 else "") if ours else None,
             "substep_curvature": ("substep curvature on" if branch.get("substep_curvature", False) else "substep curvature off")
                                  if ours else None,

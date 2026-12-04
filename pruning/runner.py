@@ -82,6 +82,9 @@ def run_experiment(cfg, run):
     execution = (f"single-step target {100 * cfg.schedule.target:g}%" if cfg.schedule.mode == "single_step" else
                  f"multi-step {100 * cfg.schedule.step_size:g}% to {100 * cfg.schedule.target:g}%")
     branch_label = label(cfg.branch, language=cfg.benchmark.family in {"opt", "llama"})
+    if cfg.branch.name == 'pruning' and cfg.branch.candidates != 'weights':
+        sharing = cfg.get('sharing', {})
+        branch_label += ' · sharing ' + (', '.join(f'{key} {value}' for key, value in sorted(sharing.items())) if sharing else 'off')
     metadata = {"benchmark": cfg.benchmark.name, "method": cfg.branch.name,
                 "label": f"{branch_label} · {execution} · " + ("validated" if cfg.validation else "unchecked")}
     if cfg.branch.name == "native":
@@ -99,9 +102,11 @@ def run_experiment(cfg, run):
         from pruning.models.mnist import MnistProblem
         problem = MnistProblem(cfg)
     from pruning.methods.pruning import Pruner
-    branch = OmegaConf.merge(OmegaConf.to_container(cfg.branch, resolve=True), {"options": options})
+    branch = OmegaConf.merge(OmegaConf.to_container(cfg.branch, resolve=True),
+                             {"options": options, 'sharing': cfg.get('sharing', {})})
     method = Pruner(problem, branch)
     metadata["experiment_generation"] = "attention-constraints-v1"
+    metadata['sharing_implementation'] = 'linear-equalities-v2'
     if method.extended:
         metadata["constraint_implementation"] = "fixed-realizations-v1"
     if method.canonicalization:

@@ -98,6 +98,7 @@ def current_branch(branch, *, strict=False):
 def execution_config(config):
     values = OmegaConf.to_container(canonical_config(config), resolve=True)
     values["branch"] = current_branch(values["branch"], strict=True)
+    values.setdefault('sharing', {})
     return OmegaConf.create(values)
 
 
@@ -124,6 +125,8 @@ def comparable(config, *, resources=False, ignore=()):
     values = OmegaConf.to_container(canonical_config(config), resolve=True)
     values["branch"] = current_branch(values["branch"])
     branch = values["branch"]
+    if branch['name'] == 'pruning' and branch['candidates'] != 'weights':
+        values['sharing_policy'] = repr(sorted(values['sharing'].items())) if 'sharing' in values else 'legacy_fixed_heads'
     branch.setdefault("affine", True)
     branch.setdefault("embedding_head", False)
     if branch["name"] == "pruning" and branch["candidates"] != "weights":

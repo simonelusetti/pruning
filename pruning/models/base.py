@@ -30,6 +30,8 @@ class TorchProblem:
     def restore(self, snapshot):
         self.model.load_state_dict(snapshot["parameters"])
         self.extra = copy.deepcopy(snapshot["structure"])
+        if hasattr(self.model, '_pruning_sharing'):
+            self.model._pruning_sharing['edges'] = self.extra.get('sharing', [])
 
     def model_parameters(self):
         return sum(parameter.numel() for parameter in self.model.parameters())
@@ -44,7 +46,7 @@ class TorchProblem:
         return {}
 
     def masked_remaining(self):
-        return self.total - sum(int((~mask).sum()) for mask in self.extra["pruned_coordinates"].values())
+        return self.total - sum(int((~mask).sum()) for mask in self.extra["pruned_coordinates"].values()) - self.extra.get('shared_parameters', 0)
 
     def canonical_groups(self):
         """Canonical groups among the pruned modules: MLP chains as (names, activations), gated MLPs and attention."""

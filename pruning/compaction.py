@@ -15,8 +15,10 @@ from pruning.nnprune.network import independent_linears, linear_pairs
 from pruning.nnprune import network
 from pruning import attention_compaction
 from pruning.attention_compaction import slice_linear
+from pruning import sharing_compaction
 
 IMPLEMENTATION = hashlib.sha256(Path(__file__).read_bytes() + Path(network.__file__).read_bytes()
+                                + Path(sharing_compaction.__file__).read_bytes()
                                 + attention_compaction.IMPLEMENTATION.encode()).hexdigest()[:16]
 
 
@@ -184,8 +186,8 @@ def csr(model, device):
         candidate &= not isinstance(module, nn.Embedding) or module.max_norm is None
         if candidate:
             siblings = owners[id(module.weight)]
-            candidate = len(siblings) == 1 or (len(siblings) == 2 and
-                         {type(sibling) for sibling in siblings} == {nn.Linear, nn.Embedding} and
+            candidate = len(siblings) == 1 or (
+                         all(type(sibling) in (nn.Linear, nn.Embedding) for sibling in siblings) and
                          all(uses[id(sibling)] <= 1 and (not isinstance(sibling, nn.Embedding) or sibling.max_norm is None)
                              for sibling in siblings))
         if candidate:
@@ -254,7 +256,8 @@ def compact(model, settings, device):
     """Lower a prepared inference copy into smaller modules and the selected weight storage format."""
     if settings.get("structural", True):
         model = slim(model)
+    model, shared = sharing_compaction.compact_sharing(model, sparse=settings['backend'] == 'csr')
     model, metadata = BACKENDS[settings["backend"]](model, device)
     return model.eval().requires_grad_(False), {"backend": settings["backend"],
                                                "structural": settings.get("structural", True),
-                                               **attention_compaction.metadata(model), **metadata}
+                                               **attention_compaction.metadata(model), **shared, **metadata}

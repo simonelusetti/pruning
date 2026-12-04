@@ -142,9 +142,7 @@ class CompactAttention(nn.Module):
         if outputs:
             result = self.out_proj(outputs[0] if len(outputs) == 1 else torch.cat(outputs, -1))
         else:
-            result = hidden_states.new_zeros((*hidden_states.shape[:-1], self.out_proj.out_features))
-            if self.out_proj.bias is not None:
-                result = result + self.out_proj.bias
+            result = self.out_proj(hidden_states[..., :0])
         for offset in offsets:
             result = result + offset
         return api.attention_output(result, self.output_arity)

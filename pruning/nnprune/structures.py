@@ -55,6 +55,14 @@ class ZeroCondition(ParameterSlice):
         else:
             mask[:, ids] = True
 
+    def changes(self, members, shape, device):
+        ids = self.index[members.cpu()].flatten().to(device)
+        if self.axis == 0:
+            columns = torch.arange(shape[1] if self.fan is None else self.fan, device=device)
+            return self.name, ids.repeat_interleave(len(columns)), columns.repeat(len(ids))
+        rows = torch.arange(shape[0], device=device)
+        return self.name, rows.repeat_interleave(len(ids)), ids.repeat(len(rows))
+
 
 @dataclass(frozen=True)
 class Structure:
@@ -116,6 +124,10 @@ class FixedCondition:
     """A concrete realization of a parameter identity, before its function-preserving rewrite."""
     assignments: tuple[Assignment, ...]
 
+    @property
+    def edges(self):
+        return ()
+
     def damage(self, parameters, metric):
         total = next(iter(parameters.values())).new_zeros(())
         for assignment in self.assignments:
@@ -147,11 +159,10 @@ class FixedCondition:
         return FixedCondition(tuple(Assignment(part.name, part.axis, part.index.cpu(), part.value.cpu())
                                     for part in self.assignments))
 
-
 @dataclass(frozen=True)
 class CanonicalRewrite:
     name: str
-    conditions: tuple[FixedCondition, ...]
+    conditions: tuple
     apply: Callable
 
     def candidates(self):
@@ -161,7 +172,7 @@ class CanonicalRewrite:
 @dataclass(frozen=True)
 class RewriteChoice:
     structure: CanonicalRewrite
-    condition: FixedCondition
+    condition: object
 
     @property
     def name(self):
@@ -174,13 +185,20 @@ class RewriteChoice:
         condition = self.condition.cpu()
         return RewriteChoice(CanonicalRewrite(self.name, (condition,), self.structure.apply), condition)
 
-    def reward(self, parameters, initial):
-        before = sum(int((initial[name].to(value.device) & value.eq(0)).sum()) for name, value in parameters.items())
-        after = {name: value.clone() for name, value in parameters.items()}
-        for assignment in self.condition.assignments:
-            assignment.install(after)
+    def reward(self, parameters, initial, edges=(), live=None):
+        from pruning.nnprune.sharing import Equalities, InfeasibleEquality, removed
+        before = removed(parameters, initial, edges)
+        live = live if live is not None else {name: torch.ones_like(value, dtype=torch.bool) for name, value in parameters.items()}
+        after, free = self.condition.impose(parameters, live)
+        edges = (*edges, *self.condition.edges)
+        try:
+            if edges:
+                Equalities(edges, {name: value.shape for name, value in after.items()},
+                           next(iter(after.values())).device).feasible(after, free)
+        except InfeasibleEquality:
+            return 0
         self.structure.apply(after)
-        return sum(int((initial[name].to(value.device) & value.eq(0)).sum()) for name, value in after.items()) - before
+        return removed(after, initial, edges) - before
 
 
 def condition_groups(structures):
