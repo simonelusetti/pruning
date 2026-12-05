@@ -1,0 +1,514 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,booktabs,tabularx,array}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+\hypersetup{pdftitle={Constraint-Based Structural Pruning: Working Reference},
+            pdfauthor={Internal discussion draft}}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\F}{\widehat F}
+\newcommand{\KL}{\operatorname{KL}}
+\newcommand{\tr}{\operatorname{tr}}
+\newcommand{\placeholder}[1]{\par\noindent\textit{To be developed: #1}\par}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\title{Constraint-Based Structural Pruning\\
+  \large Working reference: mathematical formulation and experimental setup}
+\author{Internal discussion draft}
+\date{4 December 2026}
+
+\begin{document}
+\maketitle
+\noindent This document is a shared reference rather than a finished paper.
+Only Method and Experiments are developed. It describes the current formulation
+and its practical instantiation; it does not establish empirical superiority or
+claim that every described experiment has been completed.
+
+\begin{abstract}
+\placeholder{Summarize the problem, the eventual contribution and the evidence,
+once the method and experiments have been settled.}
+\end{abstract}
+
+\section{Introduction}
+\placeholder{Motivation, research question and intended contributions.}
+
+\section{Related Work}
+\placeholder{Position the method relative to Fisher/second-order pruning,
+curvature approximations, structural pruning, sharing and deployment methods.}
+
+\section{Method}
+\label{sec:method}
+
+\subsection{Objective and accounting}
+Let $p_\theta(y\mid x)$ be a pretrained model. We optimize a designated subset
+of its parameters, represented by $\theta\in\R^p$; parameters outside this subset
+are held fixed. The original model is the reference for evaluation.
+Pruning seeks a smaller effective parameterization while preserving predictive
+behavior. Effective size here means logical retained coefficients, counting
+shared values once; physical inference memory is measured separately.
+
+A selected collection of constraints is denoted by $S$. Let
+$\Gamma_S$ be the canonicalization enabled by those constraints. Whenever they
+are satisfied, canonicalization preserves the realized function:
+\begin{equation}
+ p_{\Gamma_S(\vartheta)}(\cdot\mid x)
+ =p_\vartheta(\cdot\mid x)\qquad\text{for every admissible input }x.
+ \label{eq:canonicalization}
+\end{equation}
+It may fold constants or eliminate redundant coefficients without changing
+the graph or tensor shapes. Write $K(\Gamma_S(\vartheta))$ for the effective
+size under the run's accounting convention. The net removal is
+\begin{equation}
+ R(S,\vartheta)=K_0-K(\Gamma_S(\vartheta)),
+ \label{eq:reward}
+\end{equation}
+where $K_0$ is the reference size. Previously absent coefficients are not new
+removals, restored coefficients reduce the reward, and tied copies are not
+counted as independent retained values. A reused bias slot must count as
+retained if folding makes its value nonzero.
+
+At a current parameter state $\theta$, an idealized subproblem is
+\begin{equation}
+ \begin{aligned}
+ \min_{S,\Delta}\quad &\frac12\Delta^\top\F\Delta \\
+ \text{subject to}\quad
+ &\theta+\Delta\text{ satisfies the constraints in }S,\\
+ &R(S,\theta+\Delta)\geq B,
+ \end{aligned}
+ \label{eq:ideal}
+\end{equation}
+with any retained constraints also enforced. Here $B$ is a requested cumulative
+removal budget and $\F$ is a damped curvature approximation at $\theta$.
+The implemented ranking is a heuristic for this joint problem: neither the
+quadratic model nor the discrete search is exact for the true task loss.
+
+\subsection{A local measure of predictive damage}
+The model-reference Fisher is
+\begin{equation}
+ F(\theta)=\E_{x\sim\mathcal D_{\rm cal}}
+ \E_{y\sim p_\theta(\cdot\mid x)}
+ \left[g_\theta(x,y)g_\theta(x,y)^\top\right],
+ \qquad
+ g_\theta(x,y)=\nabla_\theta\log p_\theta(y\mid x).
+ \label{eq:fisher}
+\end{equation}
+It uses predictions from the current model, rather than reference labels.
+For small perturbations and the usual smoothness assumptions,
+\begin{equation}
+ \E_x\KL\!\left(p_\theta(\cdot\mid x)\,\Vert\,
+                         p_{\theta+\Delta}(\cdot\mid x)\right)
+ \simeq \frac12\Delta^\top F(\theta)\Delta.
+ \label{eq:kl}
+\end{equation}
+This gives a local damage surrogate, not a bound on held-out loss after a large
+pruning move. The practical metric $\F$ uses calibration estimates, damping,
+block separation and within-block approximations described in
+Section~\ref{sec:curvature-practical}. In particular,
+\begin{equation}
+ \F\simeq\operatorname{blockdiag}(\F_1,\ldots,\F_M).
+ \label{eq:blocks}
+\end{equation}
+Global selection of a budget does not restore the cross-block interactions
+discarded in this approximation.
+
+\subsection{Structures are effects; conditions are ways to obtain them}
+A structure specifies a canonicalization effect and its removal footprint.
+It has an array of sufficient conditions. Each condition is a separate candidate:
+different routes to an effect can have different damage but the same potential
+canonicalization benefit. The benefit is net of overlap with other selected
+effects and can depend on the realized parameter values.
+
+For example, consider the contribution of neuron $i$ to a subsequent affine
+layer,
+\begin{equation}
+ v_i\,\phi(w_i^\top x+b_i).
+ \label{eq:neuron}
+\end{equation}
+Setting $v_i=0$ disconnects the neuron and makes its incoming parameters
+irrelevant. Setting $w_i=0$ makes its output the constant $\phi(b_i)$.
+When a destination bias is available, this contribution can be folded through
+\begin{equation}
+ b_{\rm next}\leftarrow b_{\rm next}+v_i\phi(b_i),
+ \label{eq:fold}
+\end{equation}
+after which the neuron is redundant. These are separate effects: fan-out removal
+and fan-in removal with constant folding. The latter does not require setting
+the neuron's bias to zero. If the destination cannot represent the constant,
+the corresponding folding route requires a further exact condition.
+
+We represent a linear candidate condition as
+\begin{equation}
+ c_a(\vartheta)=C_a\vartheta-d_a=0.
+ \label{eq:condition}
+\end{equation}
+Coordinate deletion selects entries and sets $d_a=0$. A fixed nonzero assignment
+uses the corresponding entries of $d_a$. Sharing two compatible parameter views
+$X(\vartheta)$ and $Y(\vartheta)$ imposes
+\begin{equation}
+ X(\vartheta)-Y(\vartheta)=0,
+ \label{eq:sharing}
+\end{equation}
+leaving their common value free. Views can represent scalars, rows, columns,
+matrices or the projections defining an attention head.
+
+Some useful identities, such as a zero product of two learned matrices, define
+nonlinear constraint sets. The current approach constructs particular sufficient
+finite assignments satisfying those identities, then prices those assignments
+as linear conditions. It does not solve the general nearest-point problem on
+the nonlinear set. An identity must hold for all inputs; observing annihilation
+on calibration data is insufficient.
+
+\subsection{Fisher distance to a linear condition and compensation}
+For a fixed condition, let $c=C\theta-d$. Under a positive-definite damped
+metric, solve
+\begin{equation}
+ \min_\Delta\frac12\Delta^\top\F\Delta
+ \quad\text{subject to}\quad C\Delta=-c.
+ \label{eq:projection}
+\end{equation}
+For a feasible constraint system, the optimal update and damage are
+\begin{align}
+ \Delta^*&=-\F^{-1}C^\top
+          (C\F^{-1}C^\top)^\dagger c,
+          \label{eq:update}\\
+ d(C,d;\theta)&=\frac12c^\top
+          (C\F^{-1}C^\top)^\dagger c.
+          \label{eq:distance}
+\end{align}
+The dagger denotes a pseudoinverse for redundant constraints; incompatible
+conditions are not made feasible by using it. Retained zero constraints and
+sharing relations can be included as additional rows. The final compensation
+enforces the complete compatible system; the expressions need not be realized
+by storing the full Fisher or a dense constraint matrix.
+The update follows from the stationarity condition
+$\F\Delta+C^\top\lambda=0$ and substitution into $C\Delta=-c$.
+
+For a single coordinate constrained to zero, Equation~\eqref{eq:distance} becomes
+\begin{equation}
+ s_i=\frac{\theta_i^2}{2(\F^{-1})_{ii}}.
+ \label{eq:singleton}
+\end{equation}
+For a structural zero cut on coordinates $D$, it instead gives
+\begin{equation}
+ d_D=\frac12\theta_D^\top
+              \bigl[(\F^{-1})_{D,D}\bigr]^{-1}\theta_D,
+ \label{eq:joint-cut}
+\end{equation}
+when the restricted matrix is invertible. This joint cost generally differs
+from $\sum_{i\in D}s_i$.
+
+Likewise, equality does not imply averaging the two original values. For two
+scalars with a diagonal metric of entries $h_i,h_j>0$, their optimal common
+value is
+\begin{equation}
+ z^*=\frac{h_i\theta_i+h_j\theta_j}{h_i+h_j}.
+ \label{eq:common-value}
+\end{equation}
+General correlations are handled by the constrained quadratic rather than
+this special-case formula.
+
+\subsection{Building the deletion set without joint repricing}
+Each candidate has a damage estimate and an additional removal gain. Let
+$\widehat R_\theta(S)$ be the bookkeeping estimate of
+Equation~\eqref{eq:reward} during selection at the current reference state.
+For a selected set $S$, the ranking uses
+\begin{equation}
+ g(a\mid S)=\widehat R_\theta(S\cup\{a\})-\widehat R_\theta(S),
+ \qquad
+ \rho(a\mid S)=\frac{\widehat d(a\mid S)}{g(a\mid S)}.
+ \label{eq:ratio}
+\end{equation}
+The ranking uses bookkeeping estimates of these gains until the realized
+state is available. It favors the smallest ratio among eligible candidates
+with positive gain, updates overlap and compatibility, and continues toward
+the budget. Satisfied conditions can trigger free canonicalization.
+
+The two damage policies are deliberately different. For a coordinate-zero
+condition with cut $D_a$, the additive policy uses
+\begin{equation}
+ \widehat d_{\rm sum}(a\mid S)
+   =\sum_{i\in D_a\setminus U(S)}s_i,
+ \label{eq:sum}
+\end{equation}
+where $U(S)$ contains already covered coordinates. The constraint policy
+prices Equation~\eqref{eq:distance} once per candidate at the beginning of
+the scoring substep and keeps that price fixed during ordinary selection.
+Only gains and compatibility change. In particular, it does not repeatedly
+evaluate the conditional damage of $S\cup\{a\}$.
+
+Compatible plain equalities accumulate: $\theta_i=\theta_j$ and
+$\theta_j=\theta_k$ form one equivalence class, while an additional zero
+constraint forces the whole class to zero. Their gains must count each
+independent value only once. Conflicting fixed assignments are incompatible.
+Joint compensation is then performed once per connected component of the
+selected sharing relations, together with the selected zero deletions.
+
+Representation-changing rewrites, including neuron/head merging and basis
+changes, currently have a more restrictive atomic treatment. They can replace
+earlier proposals in their solve units, refund their coverage and reserve
+those units. Their prepared realization is checked for actual quadratic cost
+and net gain. Plain sharing does not use this per-candidate re-solve, but also
+does not combine with an atomic rewrite in its affected units in that substep.
+
+In general, the combined constrained damage is not the sum of the individual
+candidate prices. Fixed-price selection therefore remains an approximation
+even when the final compensation solve is accurate for its quadratic model.
+The historical name ``submodular'' does not by itself establish submodularity
+or an approximation guarantee for this full candidate family.
+
+\section{Experiments}
+\label{sec:experiments}
+This section explains how the formulation is instantiated and evaluated.
+It describes available settings and the current comparison design, rather than
+reporting results or asserting that every combination has run.
+
+\subsection{Model and data settings}
+The small benchmark is SimpleNN, a $784$--$64$--$64$--$10$ ReLU MLP, using
+the official Berman checkpoint on MNIST. Internal curvature uses 500 training
+examples, with a fixed sampling seed. The test data are partitioned into
+2,500-example selection and validation subsets and a 5,000-example reporting
+subset; a given protocol need not use every subset. The native Berman program
+retains its published evaluation on the complete 10,000-example test split.
+
+Language settings use OPT-125M and LLaMA-7B. OPT exercises ordinary MLPs and
+attention; LLaMA additionally exercises gated MLPs and rotary embeddings.
+Their maintained paper-specific
+calibration/evaluation presets are summarized below. These are project presets
+for native programs and comparisons, not claims to reproduce every experiment
+in the corresponding papers.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l l Y Y@{}}
+\toprule
+Setting & Model & Calibration & Native evaluation \\
+\midrule
+SparseGPT & OPT-125M & C4, $128\times2048$ tokens & WikiText2, PTB, C4 validation \\
+SliceGPT & OPT-125M & WikiText2, $1024\times2048$ & WikiText2, context 2048 \\
+Wanda & LLaMA-7B & C4, $128\times2048$ & WikiText2, context 2048 \\
+FLAP & LLaMA-7B & WikiText2, $1024\times128$ & WikiText2, context 128 \\
+LLM-Pruner & LLaMA-7B & BookCorpus, $10\times64$ & WikiText2 and PTB, context 128 \\
+\bottomrule
+\end{tabularx}
+\caption{Maintained language-model settings. Counts refer to sequences times
+context length, not to independent documents.}
+\label{tab:settings}
+\end{table}
+
+Internal comparisons use their setting's declared calibration data and separate
+reporting windows. OPT's default report uses complete 2048-token windows of
+WikiText2 test, discarding an incomplete final window. Calibration, optional
+validation and reporting roles are recorded separately. Calibration samples
+remain fixed across curvature estimates by default; changing that is an explicit
+experimental setting. Different C4 sampling seeds do not establish
+document-disjoint samples.
+
+\subsection{Practical curvature approximation}
+\label{sec:curvature-practical}
+For an affine module, write $z=Wa+b=\overline W\overline a$, with
+$\overline a=[a^\top,1]^\top$ and $\overline W=[W\ b]$.
+Let $u$ be the gradient of a sampled log likelihood with respect to the
+preactivation $z$. K-FAC approximates the module Fisher through
+\begin{equation}
+ A=\E[\overline a\overline a^\top],\qquad
+ B=\E[uu^\top],\qquad
+ \F_m\simeq A\otimes B,
+ \label{eq:kfac}
+\end{equation}
+using column-wise vectorization. After damping, multiplication and inverse
+products reuse these factors instead of forming a parameter-square matrix:
+\begin{equation}
+ \F_m[\Delta\overline W]=B\Delta\overline W A,\qquad
+ \F_m^{-1}[V]=B^{-1}VA^{-1}.
+ \label{eq:factor-products}
+\end{equation}
+Thus activations and output-gradient statistics are reused for many candidate
+prices and for compensation. Biases participate through the appended constant
+input; activation functions influence the observed gradients but are not
+separate parameter blocks.
+
+Both factors are damped by adding an identity scaled by 1\% of their mean
+diagonal, with a numerical floor. The current Berman/OPT comparison uses
+float64/float32 curvature, respectively. Native programs retain their own
+precisions. Entirely dead rows and columns are restricted in scoring, but
+arbitrary prior holes are not treated by an exact newly restricted inverse
+for every candidate. Compensation uses an iterative constrained solve that
+enforces all retained masks; its precision is distinct from the accuracy
+of the Fisher approximation.
+
+Vocabulary matrices need a different feasible block approximation. If $e_v$
+is token row $v$, the implemented role-wise quadratic has the form
+\begin{equation}
+ \frac12\sum_{v=1}^{V}\Delta e_v^\top
+ \left(f_vG_{\rm lookup}+q_vA_{\rm head}\right)\Delta e_v,
+ \label{eq:vocabulary}
+\end{equation}
+where $f_v$ records lookup frequency, $G_{\rm lookup}$ hidden-gradient moments,
+$q_v$ output-score variance, and $A_{\rm head}$ hidden-input moments. Missing
+roles are omitted. For tied embedding/output weights the two contributions
+apply to the same stored row, counted once. Cross-vocabulary and cross-role
+correlations are omitted; a vocabulary-square matrix is not stored.
+
+Token embeddings and the vocabulary head are included by default. Norm and
+positional parameters are outside the current candidate pool. Curvature can
+be stored in memory or streamed to disk without changing the intended metric.
+
+\subsection{Concrete candidate families}
+Individual-only ranking considers each eligible scalar, including biases.
+The mixed ranking adds structural conditions; an optional structural-only
+pool excludes the individual candidates. The following sufficient zero
+conditions carry their associated canonicalization rewards.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l Y Y@{}}
+\toprule
+Effect family & Example conditions & Consequence \\
+\midrule
+Ordinary neuron & Incoming weights zero, or outgoing column zero & Fold a constant if needed; retire the redundant neuron parameters \\
+Gated MLP channel & Gate row, up row, or down column zero & Retire the unused multiplicative channel when the activation identity applies \\
+Attention value dimension & Value input row zero, or output column zero & Fold a constant value if needed; remove its projection dimension \\
+Attention query/key dimension & Query row zero, or key input row zero & Remove the redundant score coordinate; respect rotary pairing \\
+Attention head & Value input rows zero, or head output columns zero & Retire the unused head, including query/key parameters \\
+\bottomrule
+\end{tabularx}
+\caption{Practical structural families. A row condition can leave a bias free
+where constant folding makes that bias unnecessary. Each alternative has its
+own price and net reward.}
+\end{table}
+
+Finite attention conditions additionally use complementary subspaces, rank
+reduction and, where applicable, uniform/query-only attention and query-bias
+nullspaces. Q/K identities that do not commute with rotary embeddings are
+disabled for rotary models. These are explicit sufficient realizations, not
+optimal solutions over all ways to annihilate a head. Already-zero norm scales
+can enable exact cleanup, but new norm-scale deletions are not candidates.
+
+Optional sharing enumerates compatible scalars, rows, columns, affine matrices,
+ordinary neurons or Q/K/V head views. Each granularity can be absent, local or
+global. Local scalar/row/column pairs stay within one affine matrix; matrix
+pairs stay within their containing module, neurons within one hidden layer,
+and heads within one attention block. Global pairing crosses these boundaries
+when shapes match. It shares parameters across different inputs without
+assuming identical outputs. Local equal neurons or heads can merge by summing
+their outgoing contributions. Exhaustive fine-grained global pairing can be
+prohibitively large; it is an optional variant, not the default experiment.
+
+\subsection{Scheduling and comparison design}
+A \emph{run} starts from the original model. A \emph{step} reaches a cumulative
+target and evaluates. Each step contains one or more \emph{substeps}: curvature
+when scheduled, scoring, deletion selection, compensation and fixed-shape
+cleanup. Selection can include many moves before compensation.
+
+Single-step runs start from dense and reach one target. Multi-step runs retain
+accepted changes across successive targets. Global allocation compares all
+available candidates against one budget. Optional module curvature instead
+estimates a parent module after earlier modules have been pruned, completes
+its substeps, then advances; this currently uses local budgets. It must not be
+confused with changing the block-diagonal Fisher approximation.
+
+The current main comparison design on Berman and OPT crosses individual-only
+and parameter-plus-structure ranking with one or eight substeps. Multi-step
+targets increase by 10 percentage points to 90\%; independent single-step
+targets range from 10\% to 90\%. The eight-substep setting refreshes curvature
+between substeps, whereas the one-substep setting estimates it once per step.
+Global allocation is used without module curvature. Structural comparisons
+use joint condition damage with finite attention patterns; validation is
+disabled to obtain full curves. The additive structural policy remains an
+available comparison, not the policy of that configured grid.
+
+Baselines use pinned author programs rather than internal reimplementations.
+Their native schedules are preserved: language baselines accept independent
+single targets, while Berman also exposes an iterative sweep. A native sparsity
+argument can refer to weights, channels or embedding dimensions, so figures
+must use measured removal rather than treating those arguments as identical.
+Pruning-only LLM-Pruner omits recovery fine-tuning, and the complete published
+zero-shot task suites are not part of this setup. LLaMA presets exist, but
+that does not imply their curves are complete. Likewise, the latest sharing
+changes have only received synthetic implementation checks, not a new
+performance experiment grid.
+
+\subsection{Loss evaluation and optional acceptance}
+Report relative held-out loss change against the original model,
+\begin{equation}
+ L_{\rm rel}(\vartheta)=100\left(
+          \frac{\overline\ell_{\rm report}(\vartheta)}
+               {\overline\ell_{\rm report}(\theta_0)}-1\right).
+ \label{eq:relative-loss}
+\end{equation}
+Language-model loss is token negative log likelihood, aggregated per sequence;
+native perplexities and classification metrics remain separately identifiable.
+Calibration is used to estimate damage, not to replace held-out reporting.
+
+Validation is an independent switch, available in either schedule. For paired
+validation losses $d_j=\ell_j(\vartheta)-\ell_j(\theta_0)$, the default gate is
+\begin{equation}
+ \overline d\leq 0.05\,\overline\ell_{\rm val}(\theta_0)
+                    +2\frac{s_d}{\sqrt n}.
+ \label{eq:validation}
+\end{equation}
+The original model, not the previous step, is the reference. Rejection restores
+the last accepted state and stops the run. The dotted $+5\%$ line in plots is
+a visual reference and is not the full uncertainty-adjusted acceptance rule.
+
+\subsection{Physical compaction and resource evaluation}
+Pruning and canonicalization retain the original graph and tensor shapes.
+At step boundaries, loss is evaluated on that pruning state. A separate
+inference copy is then canonicalized, physically compacted, checked for output
+equivalence and measured. Physical operations include shrinking supported MLP
+and attention dimensions, eliminating useless attention computation, choosing
+dense or CSR matrix storage, and using shared dictionaries when they save
+space. This does not constitute a universal optimal deployment compiler;
+generic rank-factor storage is not implemented.
+
+Weights-only runs retain their own logical deletion accounting and separately
+report canonical removals from a copy. All resource measurements concern
+the compacted inference representation. Compacted modules are never fed back
+into subsequent pruning or rollback state. Every reported model is saved as a
+bare checkpoint, including the dense reference and reported rejected points,
+so different compaction choices can be studied without rerunning pruning.
+
+For a measured quantity $Q$, resource savings are
+\begin{equation}
+ \operatorname{saved}_Q(\vartheta)=100\left(
+        1-\frac{Q(\operatorname{compact}(\vartheta))}
+                 {Q(\text{untouched original model})}\right).
+ \label{eq:resource}
+\end{equation}
+The reference must match the measured workload, dtype, device and measurement
+convention. It is not a transformed ``zero-pruned'' baseline. Additional
+projections, duplicated originally tied weights, dictionary values and indices
+all count as storage overhead. Negative savings therefore indicate a real
+increase under the selected representation and measurement convention.
+
+The common profiling workload uses batch size one and the setting's reporting
+context, with key/value caching disabled. Memory includes unique model/buffer
+storage, fixed inputs and peak traced inference tensor allocations; pruning
+state, curvature factors, persistent library caches, driver context and
+allocations outside the measured framework are excluded. This is not process
+RSS or total device occupancy. Work is measured by matrix FLOPs, with two
+operations per multiply-add, not by elapsed latency. Pointwise operations
+are outside this counter. Sparse execution can fall back to dense kernels in
+some pinned native environments; such behavior must be recorded.
+
+Each setting has loss-versus-removal, loss-versus-memory-saved and
+loss-versus-matrix-operations-saved curves. Failed resource verification remains
+in the saved results and is omitted from resource charts rather than replaced
+by an assumed saving. Old and new algorithm/settings generations remain
+separate. Comparable figures require consistent configurations and saved
+per-point models, not merely a run marked complete.
+
+\section{Results}
+\placeholder{Add measured curves, comparisons, ablations and uncertainty after
+auditing completed runs. No numerical performance claims are made here.}
+
+\section{Conclusions}
+\placeholder{State only conclusions supported by the eventual results, together
+with limitations and next research questions.}
+
+\end{document}

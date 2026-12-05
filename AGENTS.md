@@ -1,5 +1,6 @@
 # Repository rules
 
+- Read the root README and `handoff/README.md` when taking over. `handoff/CONVENTIONS.md` records standing user agreements; `handoff/STATE.md` is dated operational context, not a live queue monitor.
 - Keep the framework small. Add comments only when they explain a non-obvious invariant needed for maintenance.
 - Preserve top-level `sources/` as the reference archive for papers, original code, and project source notes. Consult it before implementing, reproducing, or describing published methods; distinguish published claims from project notes. `sources/original code/` is archival reference, not maintained framework code. Do not remove this archive during code cleanups.
 - This is research code: do not add or run automated tests by default. Use them only when the user explicitly requests them or there is genuine uncertainty about how a piece of code will run; keep any such check narrowly focused.
@@ -13,7 +14,7 @@
 - Use Forge for configuration composition, run/artifact discovery, run status, scalar logging and grid execution outcomes. Use `forge.grid(..., subprocess=True)` for process isolation; do not add a project worker or another run lifecycle. Keep only pruning-specific results/completeness checks and the resource/priority/stop-file policy here. Historical configuration comparisons must use saved config values, because Forge signature schemes can change.
 - `pruning.sweeps` defaults to inventory; execution modes create fresh runs unless `--reuse` is explicit. Creating `outputs/sweep.stop` prevents launches after the active experiment finishes. Do not remove a stop marker or resume a suspended launcher without authorization.
 - Default plots separate the comparable Singular/submodular grid (old: 1/16 substeps; new: 1/8) into `outputs/plots/old/` and `outputs/plots/new/`, using configuration and folding-bookkeeping metadata. Include the same saved baseline curves in both generations. Preserve raw runs; do not merge internal-method generations or use plot refreshes to launch missing experiments.
-- Launch long-running experiments in a detached `tmux` session and verify the worker remains active after launch.
+- Launch long-running experiments in a detached `tmux` session and verify the worker remains active after launch. Then leave it running; do not keep an agent turn open to watch completion or poll continuously.
 - Work on `main`. Do not create Git branches or commits; leave changes uncommitted unless the user explicitly reverses this rule.
 
 # Project terminology
