@@ -7,7 +7,6 @@ from torch.utils.data import DataLoader
 from pruning.paths import BASELINE_CACHE, CHECKPOINTS
 from pruning.models.base import TorchProblem
 from pruning.evaluation import classification_metrics, supervised_losses, tensor_batches
-from pruning.nnprune.canonicalize.mlp import canonicalize_linear_chain
 DATA = BASELINE_CACHE / "berman/mnist"
 CHECKPOINT = CHECKPOINTS / "berman/simplenn_mnist_official.pt"
 
@@ -47,17 +46,8 @@ def model(device):
     return net.eval().requires_grad_(False)
 
 
-def linears(net):
-    return net.net[0], net.net[2], net.net[4]
-
-
 def nonzero(net):
     return sum(int(torch.count_nonzero(p)) for p in net.parameters())
-
-
-@torch.inference_mode()
-def canonicalize(net):
-    canonicalize_linear_chain(linears(net), (torch.relu, torch.relu))
 
 
 def test_splits(cfg, count):

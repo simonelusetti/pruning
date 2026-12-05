@@ -105,10 +105,12 @@ def run_experiment(cfg, run):
     branch = OmegaConf.merge(OmegaConf.to_container(cfg.branch, resolve=True),
                              {"options": options, 'sharing': cfg.get('sharing', {})})
     method = Pruner(problem, branch)
-    metadata["experiment_generation"] = "attention-constraints-v1"
-    metadata['sharing_implementation'] = 'linear-equalities-v2'
+    metadata["experiment_generation"] = "constraint-resolution-v1"
+    metadata['sharing_implementation'] = 'linear-equalities-v3'
+    metadata['resolution_implementation'] = 'original-coordinates-v1'
+    metadata['canonicalization_implementation'] = 'shared-effects-v1'
     if method.extended:
-        metadata["constraint_implementation"] = "fixed-realizations-v1"
+        metadata["constraint_implementation"] = "composed-realizations-v1"
     if method.canonicalization:
         metadata["bias_bookkeeping"] = "folded-v1"
     if cfg.benchmark.family in {"opt", "llama"}:

@@ -81,6 +81,8 @@ class OptProblem(TorchProblem):
         self.model.config.use_cache = False
         if self.model.config.model_type not in {"opt", "llama"}:
             raise ValueError("Language pruning supports OPT and LLaMA models")
+        if getattr(self.model.config, 'num_key_value_heads', self.model.config.num_attention_heads) != self.model.config.num_attention_heads:
+            raise ValueError('Attention canonicalization needs one key/value head per query head')
         self.snapshot_device = cfg.runtime.get("snapshot_device")
         layers = decoder_layers(self.model)
         self.layers_count = min(cfg.benchmark.max_layers, len(layers))
@@ -102,40 +104,6 @@ class OptProblem(TorchProblem):
         self.splits, self.metadata = language_splits(cfg, self.tokenizer, self.model.config.max_position_embeddings)
         self.calibration = self.b_sequences = None
         self.draws = self.estimates = 0
-
-    def linear_chains(self):
-        if self.model.config.model_type == "llama":
-            return []
-        return [((f"model.decoder.layers.{index}.fc1", f"model.decoder.layers.{index}.fc2"), (layer.activation_fn,))
-                for index, layer in enumerate(self.model.model.decoder.layers[:self.layers_count])]
-
-    def gated_groups(self):
-        from pruning.nnprune.canonicalize.gated import GatedGroup
-        if self.model.config.model_type != "llama":
-            return []
-        for layer in decoder_layers(self.model)[:self.layers_count]:
-            if not bool(layer.mlp.act_fn(layer.mlp.gate_proj.weight.new_zeros(1)).eq(0).all()):
-                raise ValueError("Gated canonicalization requires activation(0)=0")
-        return [GatedGroup(*(f"model.layers.{index}.mlp.{name}" for name in ("gate_proj", "up_proj", "down_proj")))
-                for index in range(self.layers_count)]
-
-    def attention_groups(self):
-        from pruning.nnprune.canonicalize.attention import AttentionGroup
-        config, llama = self.model.config, self.model.config.model_type == "llama"
-        if getattr(config, "num_key_value_heads", config.num_attention_heads) != config.num_attention_heads:
-            raise ValueError("Attention canonicalization needs one key/value head per query head")
-        names = ("q_proj", "k_proj", "v_proj", "o_proj" if llama else "out_proj")
-        return [AttentionGroup(*(f"{layer_prefix(self.model, index)}.self_attn.{name}" for name in names),
-                               config.num_attention_heads, llama) for index in range(self.layers_count)]
-
-    def attention_constants(self, group):
-        layer = decoder_layers(self.model)[self.module_group(group.q)]
-        if not group.rotary and not layer.do_layer_norm_before:
-            return None
-        norm = layer.input_layernorm if group.rotary else layer.self_attn_layer_norm
-        index = norm.weight.detach().eq(0).nonzero().flatten()
-        bias = getattr(norm, "bias", None)
-        return index, norm.weight.detach().new_zeros(len(index)) if bias is None else bias.detach()[index]
 
     def affine_modules(self):
         return {**{f"{layer_prefix(self.model, index)}.{name}": module

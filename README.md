@@ -4,7 +4,7 @@ This project studies whether structural pruning can remove more parameters at le
 
 There is one maintained internal method. Its candidate pool selects the former **Singular** behavior, the former **submodular** behavior, or structures alone. [Forge](https://github.com/simonelusetti/forge) manages experiment configuration, execution, status, logs and artifacts.
 
-**Start here:** [setup](#setup) · [running](#running) · [methods and settings](#methods-and-settings) · [results](#results-and-plots). For continuing the research or moving machines, read the [handoff](handoff/README.md). Contributors and agents must also read [AGENTS.md](AGENTS.md).
+**Start here:** [setup](#setup) · [running](#running) · [methods and settings](#methods-and-settings) · [results](#results-and-plots) · [codebase map](CODEBASE.md). For continuing the research or moving machines, read the [handoff](handoff/README.md). Contributors and agents must also read [AGENTS.md](AGENTS.md).
 
 ## Setup
 
@@ -93,7 +93,7 @@ sharing:
 
 The supported keys are `parameter`, `row`, `column`, `matrix`, `neuron` and `head`; values are `local` or `global`, and absent keys are disabled. CLI additions use, for example, `+sharing.row=local`. Sharing requires structural candidates and `branch.moduel_damage=constraint`; global pairs also require global allocation without module curvature. Pair enumeration is exhaustive, so fine-grained global sharing can be impractical.
 
-Plain ties accumulate at fixed damage prices, with overlap-aware gains and joint compensation. Local neuron/head merging and other representation-changing rewrites remain atomic. [Research agreements](handoff/RESEARCH.md#sharing) explain that distinction and the local pairing boundaries.
+Deletions, ties and representation changes accumulate compatible requirements in the scoring substep's original coordinates. Selection stays greedy with fixed constraint prices; it does not search alternative subsets or jointly reprice the selected set. Compensation enforces the combined requirements once, then cleanup aggregates equal computations and composes certified attention reductions. Gains account for overlap, restored coefficients and detached ties. [Research agreements](handoff/RESEARCH.md#sharing) describe the composition rules and local pairing boundaries.
 
 ## Terminology
 
@@ -128,7 +128,7 @@ Select `branch=native_<method> protocol=paper`. Native language programs support
 
 Forge stores runs under `outputs/xps/<experiment>/<run>/`, with saved configurations, status and scalar logs. `result.json` contains the scientific curve and links to model artifacts. By default, every reported point, including the dense reference, saves a **bare pruning model** in that run's `checkpoints/`. Internal checkpoints retain sharing/mask metadata; native checkpoints retain their own model representation. These are independent of inference compaction and omit curvature and optimizer state.
 
-At evaluated steps, loss is measured on the pruning model. A separate copy is canonicalized, compacted, checked for output equivalence and profiled. Later pruning continues from the bare state. Dense/CSR storage and sharing dictionaries are available; physical removal also eliminates supported unused dimensions and attention computations. This is not a universal optimal deployment compiler, and generic rank-factor storage is not implemented.
+At evaluated steps, loss is measured on the pruning model. A separate copy uses the same canonicalization engine, then is physically compacted, checked for output equivalence and profiled. Pruning and compaction share model-structure discovery. Later pruning continues from the bare state. Dense/CSR storage and sharing dictionaries are available; physical removal also eliminates supported unused dimensions and attention computations. This is not a universal optimal deployment compiler, and generic rank-factor storage is not implemented.
 
 There are three charts per model/evaluation setting:
 

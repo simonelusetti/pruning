@@ -198,14 +198,22 @@ def measure_model(model, args, kwargs, device, compaction, settings):
                 attempts.append(None)
                 result['representation_attempts'] = []
                 for policy in attempts:
-                    compiled = copy.deepcopy(source)
-                    if policy is not None:
-                        if policy.get('structural', True):
-                            canonicalize_model(compiled)
-                        compiled, representation = compact(compiled, policy, device)
-                    else:
-                        representation = {'backend': 'dense', 'structural': False, 'uncompacted': True}
+                    compiled = None
+                    attempt = ({'backend': 'dense', 'structural': False, 'uncompacted': True} if policy is None else dict(policy))
+                    result['representation_attempts'].append(attempt)
+                    stage = 'copy'
                     try:
+                        compiled = copy.deepcopy(source)
+                        if policy is not None:
+                            stage = 'canonicalization'
+                            if policy.get('structural', True):
+                                canonicalize_model(compiled)
+                            stage = 'compaction'
+                            compiled, representation = compact(compiled, policy, device)
+                        else:
+                            representation = dict(attempt)
+                        attempt.update(representation)
+                        stage = 'verification'
                         compiled.to(device=device)
                         actual = logits(compiled(*args, **kwargs)).detach().cpu()
                         verification = compare_outputs(actual, reference, rtol, atol)
@@ -214,21 +222,29 @@ def measure_model(model, args, kwargs, device, compaction, settings):
                             precise = verify_float64(source, compiled, args, kwargs, device)
                             verification = {'passed': precise['passed'], 'execution_dtype': settings['dtype'],
                                             'execution': verification, 'float64': precise}
-                        result['representation_attempts'].append({**representation, 'verification': verification})
+                        attempt['verification'] = verification
                         if not verification['passed']:
+                            attempt['status'] = 'verification_failed'
                             continue
+                        stage = 'warmup'
                         for _ in range(settings.get('warmup', 1)):
                             warm = compiled(*args, **kwargs)
                             del warm
+                        stage = 'profiling'
                         output, measurements = profile(compiled, args, kwargs, device)
                         del output
+                        attempt['status'] = 'ok'
                         result.update({**representation, **measurements, 'status': 'ok', 'output_dtype': str(dtype),
                                        'attention_backend': getattr(getattr(source, 'config', None), '_attn_implementation', None),
                                        'verification': verification, 'compaction_fallback': len(result['representation_attempts']) > 1})
                         break
+                    except (RuntimeError, ValueError, NotImplementedError) as error:
+                        attempt.update(status='error', stage=stage, error=str(error))
+                        traceback.clear_frames(error.__traceback__)
                     finally:
-                        compiled.cpu()
-                        del compiled
+                        if compiled is not None:
+                            compiled.cpu()
+                            del compiled
                 if result['status'] != 'ok':
                     raise ValueError('No inference representation passed output verification')
             except (RuntimeError, ValueError, NotImplementedError) as error:

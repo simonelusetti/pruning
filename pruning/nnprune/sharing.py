@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import partial
 import itertools
 import math
 import torch
 
 from pruning.nnprune.kronecker import conjugate_gradient, dot
-from pruning.nnprune.structures import Assignment, CanonicalRewrite, FixedCondition
+from pruning.nnprune.structures import Assignment, CanonicalRewrite, FixedCondition, Merge
 
 
 class InfeasibleEquality(ValueError):
@@ -132,88 +131,11 @@ class Equalities:
         return result
 
     def without(self, masks):
-        return self.edges_for(self.groups, ~self.gather(masks))
-
-    def release(self, name, rows):
-        released = torch.zeros(len(self.groups), dtype=torch.bool, device=self.groups.device)
-        for key, index, positions in self.parts:
-            if key == name:
-                width = self.shapes[name][1]
-                released[positions] = (index % width == width - 1) & torch.isin(index // width, rows)
-        order = torch.arange(len(self.groups), device=self.groups.device)
-        roots = torch.full_like(order, len(order)).scatter_reduce_(
-            0, self.groups, order.masked_fill(released, len(order)), reduce='amin', include_self=True)
-        self.groups = torch.where(released, order, roots[self.groups])
-
-    def zero_closure(self, changes):
-        selected = torch.zeros(len(self.groups), dtype=torch.bool, device=self.groups.device)
-        for name, rows, cols in changes:
-            width = self.shapes[name][1]
-            for key, index, positions in self.parts:
-                if key != name:
-                    continue
-                if rows is not None and cols is not None:
-                    selected[positions] |= torch.isin(index, rows * width + cols)
-                else:
-                    selected[positions] |= torch.isin(index // width if rows is not None else index % width,
-                                                      rows if rows is not None else cols)
-        touched = self.totals(selected.long()).gt(0)[self.groups]
-        return [(name, index[touched[positions]] // self.shapes[name][1],
-                 index[touched[positions]] % self.shapes[name][1]) for name, index, positions in self.parts]
-
-    def gain_adjustment(self, effect, condition, members, active):
-        """Replace raw duplicate-coordinate rewards with the actual loss of independent values."""
-        if not len(self.groups) or not any(name == part.name for name, _, _ in self.parts
-                                          for part in (*effect.parts, condition)):
-            return torch.zeros(len(members), device=members.device)
-        alive = self.gather(active)
-        size = len(self.groups)
-        def affected(part, fan=None):
-            for name, index, positions in self.parts:
-                if name != part.name:
-                    continue
-                # Structure factories partition each axis into disjoint candidate members.
-                selected = part.index[members.cpu()].to(index.device)
-                owner = torch.full((self.shapes[name][part.axis],), -1, device=index.device, dtype=torch.long)
-                owner[selected.flatten()] = torch.arange(len(members), device=index.device)[:, None].expand_as(selected).flatten()
-                width = self.shapes[name][1]
-                candidate = owner[index // width if part.axis == 0 else index % width]
-                keep = candidate.ge(0)
-                if part.axis == 0 and fan is not None:
-                    keep &= index % width < fan
-                return candidate[keep] * size + positions[keep]
-            return self.groups.new_empty(0)
-        covered = torch.cat([affected(part) for part in effect.parts]).unique()
-        covered = covered[alive[covered % size]]
-        constrained = affected(condition, condition.fan)
-        covered_classes = covered // size * size + self.groups[covered % size]
-        constrained_classes = constrained // size * size + self.groups[constrained % size]
-        keys, inverse = torch.cat((covered_classes, constrained_classes)).unique(return_inverse=True)
-        counts = torch.bincount(inverse[:len(covered)], minlength=len(keys))
-        forced = torch.bincount(inverse[len(covered):], minlength=len(keys)).gt(0)
-        total = self.totals(alive.long())[keys % size]
-        dead = total.gt(0) & (forced | counts.eq(total))
-        freed = torch.bincount(keys[dead] // size, minlength=len(members))
-        return freed - torch.bincount(covered // size, minlength=len(members))
-
-    def detachment_cost(self, name, support, active):
-        if not any(key == name for key, _, _ in self.parts):
-            return torch.zeros(len(support), device=support.device, dtype=torch.long)
-        alive = self.gather(active)
-        size = len(self.groups)
-        for key, index, positions in self.parts:
-            if key != name:
-                continue
-            width = self.shapes[name][1]
-            selected = (index % width == width - 1) & alive[positions]
-            positions, rows = positions[selected], index[selected] // width
-            candidate, node = support[:, rows].nonzero(as_tuple=True)
-            keys, counts = (candidate * size + self.groups[positions[node]]).unique(return_counts=True)
-            total = self.totals(alive.long())[keys % size]
-            losses = counts - counts.eq(total).long()
-            result = torch.zeros(len(support), device=support.device, dtype=torch.long)
-            return result.scatter_add_(0, keys // size, losses)
-        return torch.zeros(len(support), device=support.device, dtype=torch.long)
+        removed = torch.zeros_like(self.groups, dtype=torch.bool)
+        for name, index, positions in self.parts:
+            if name in masks:
+                removed[positions] = masks[name].reshape(-1)[index]
+        return self.edges_for(self.groups, ~removed)
 
 
 @dataclass(frozen=True)
@@ -266,9 +188,6 @@ class EqualityCondition:
             raise RuntimeError('Equality constraint damage solve did not converge')
         return (.5 * (residual.double() @ solved['equality'].double())).clamp_min(0) + FixedCondition(
             condition.assignments).damage(source, metric)
-
-    def impose(self, parameters, live):
-        return FixedCondition(self.assignments).impose(parameters, live)
 
     def to(self, device, *, materialize=False):
         def move(part):
@@ -349,37 +268,6 @@ def objects(co, granularity):
                 yield Object((Part(name, index),), (rows if granularity == 'column' else columns,), name, context)
 
 
-def merge_neuron(left, right, parameters):
-    name, a, output = left.context
-    b = right.context[1]
-    parameters[output][:, a] += parameters[output][:, b]
-    parameters[output][:, b] = 0
-    parameters[name][b] = 0
-
-
-def merge_head(left, right, parameters, cancel=False):
-    group, a, width = left.context
-    b = right.context[1]
-    first, second = slice(a * width, (a + 1) * width), slice(b * width, (b + 1) * width)
-    if not cancel:
-        parameters[group.o][:, first] += parameters[group.o][:, second]
-    parameters[group.o][:, second] = 0
-    for name in group.names[:3]:
-        parameters[name][second] = 0
-    if cancel:
-        parameters[group.o][:, first] = 0
-        for name in group.names[:3]:
-            parameters[name][first] = 0
-
-
-def unchanged(parameters):
-    pass
-
-
-def plain(rewrite):
-    return isinstance(rewrite.condition, EqualityCondition) and not rewrite.condition.assignments and rewrite.structure.apply is unchanged
-
-
 def connected_units(units, edges):
     pending = list(units)
     while pending:
@@ -403,13 +291,15 @@ def rewrites(co, names, configuration):
                 pools.setdefault((item.shape, item.module if scope == 'local' else None), []).append(item)
         for pool in pools.values():
             for left, right in itertools.combinations(pool, 2):
-                application = unchanged
+                effect = None
                 if granularity == 'neuron' and left.module == right.module:
-                    application = partial(merge_neuron, left, right)
+                    name, a, output = left.context
+                    effect = Merge((name,), output, a, right.context[1], 1)
                 if granularity == 'head' and left.module == right.module:
-                    application = partial(merge_head, left, right)
+                    group, a, width = left.context
+                    effect = Merge(group.names[:3], group.o, a * width, right.context[1] * width, width)
                 condition = EqualityCondition(left.parts, right.parts)
-                yield CanonicalRewrite('share_' + granularity, (condition,), application)
+                yield CanonicalRewrite('share_' + granularity, (condition,), effect)
                 if granularity == 'head' and left.module == right.module:
                     group, a, width = left.context
                     b = right.context[1]
@@ -419,4 +309,4 @@ def rewrites(co, names, configuration):
                     target = (output[:, first] - output[:, second]) / 2
                     assignment = Assignment(group.o, 1, torch.cat((first, second)), torch.cat((target, -target), 1))
                     yield CanonicalRewrite('head_cancel', (EqualityCondition(left.parts, right.parts, (assignment,)),),
-                                           partial(merge_head, left, right, cancel=True))
+                                           effect)

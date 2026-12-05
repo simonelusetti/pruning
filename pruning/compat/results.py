@@ -277,7 +277,7 @@ def saved_curve(path, result, config):
         return False
     if (config.branch.name == "joint_submodular" and config.branch.get("constraint_patterns") == "attention" and
             config.branch.get("moduel_damage") == "constraint" and
-            result.get("constraint_implementation") != "fixed-realizations-v1"):
+            result.get("constraint_implementation") not in {"fixed-realizations-v1", "composed-realizations-v1"}):
         return False
     if (config.branch.name == "joint_submodular" or
             config.branch.name == "singular" and config.branch.unit != "weight"):

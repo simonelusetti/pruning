@@ -24,17 +24,10 @@ class ParameterSlice:
                 live = torch.cat((live, bias.ne(0).any().reshape(1)))
         return live[self.index.to(live.device)].any(1)
 
-    def zero(self, parameters, members, fan=None):
-        weight, bias = parameters[self.name]
-        ids = self.index.to(weight.device)[members.to(weight.device)].flatten()
-        if self.axis == 0:
-            weight[ids, :fan] = 0
-            if bias is not None and (fan is None or fan > weight.shape[1]):
-                bias[ids] = 0
-        else:
-            weight[:, ids[ids < weight.shape[1]]] = 0
-            if bias is not None and (ids == weight.shape[1]).any():
-                bias.zero_()
+    def zero(self, state, members, fan=None):
+        value = state.values[self.name]
+        ids = self.index.to(value.device)[members.to(value.device)].flatten()
+        state.zero(self.name, (ids, slice(None, fan)) if self.axis == 0 else (slice(None), ids))
 
 
 @dataclass(frozen=True)
@@ -44,16 +37,6 @@ class ZeroCondition(ParameterSlice):
 
     def satisfied(self, parameters):
         return ~self.active(parameters, self.fan)
-
-    def impose(self, deleted, frozen, members):
-        """Record the selected condition's required zeros without installing a model update."""
-        mask = deleted[self.name]
-        ids = self.index.to(mask.device)[members.to(mask.device)].flatten()
-        if self.axis == 0:
-            mask[ids, :self.fan] = True
-            frozen[self.name][ids, self.fan:] = False
-        else:
-            mask[:, ids] = True
 
     def changes(self, members, shape, device):
         ids = self.index[members.cpu()].flatten().to(device)
@@ -85,38 +68,33 @@ class Structure:
             matches &= self.activation(values)[source.index.to(weight.device)].eq(0).all(1)
         return matches
 
-    def active(self, parameters):
-        return torch.stack([part.active(parameters) for part in self.parts]).any(0)
-
-    def apply(self, parameters, members):
-        """Realize the effect after one sufficient condition has been satisfied."""
+    def apply(self, state, members, fans):
+        """The same effect operations update values and optional uncertainty bookkeeping."""
         if self.activation is not None:
             source, destination = self.parts[:2]
-            weight, bias = parameters[source.name]
-            outgoing, output_bias = parameters[destination.name]
-            if output_bias is not None:
-                rows = source.index.to(weight.device)[members.to(weight.device)].flatten()
-                columns = destination.index.to(outgoing.device)[members.to(outgoing.device)].flatten()
-                values = weight.new_zeros(len(rows)) if bias is None else bias[rows]
-                output_bias.add_(outgoing[:, columns] @ self.activation(values))
+            device = state.values[source.name].device
+            rows = source.index.to(device)[members.to(device)].flatten()
+            columns = destination.index.to(device)[members.to(device)].flatten()
+            state.fold(source.name, rows, destination.name, columns, self.activation, fans)
         for part in self.parts:
-            part.zero(parameters, members)
+            part.zero(state, members)
 
 
 @dataclass(frozen=True)
 class Assignment:
+    """Finite assignments to rows (0), columns (1), or flat coordinates (2)."""
     name: str
     axis: int
     index: torch.Tensor
     value: torch.Tensor
 
-    def install(self, parameters):
-        value = parameters[self.name]
-        index, target = self.index.to(value.device), self.value.to(value)
-        if self.axis == 0:
-            value[index] = target
-        else:
-            value[:, index] = target
+    def coordinates(self, shape, device):
+        index = self.index.to(device)
+        if self.axis == 2:
+            return index.flatten()
+        rows = index if self.axis == 0 else torch.arange(shape[0], device=device)
+        cols = index if self.axis == 1 else torch.arange(shape[1], device=device)
+        return (rows[:, None] * shape[1] + cols).flatten()
 
 
 @dataclass(frozen=True)
@@ -133,9 +111,17 @@ class FixedCondition:
         for assignment in self.assignments:
             value = parameters[assignment.name]
             index = assignment.index.to(value.device)
-            delta = assignment.value.to(value) - (value[index] if assignment.axis == 0 else value[:, index])
+            current = value.reshape(-1)[index] if assignment.axis == 2 else value[index] if assignment.axis == 0 else value[:, index]
+            delta = assignment.value.to(value) - current
+            if not delta.ne(0).any():
+                continue
             a, b = metric.factors[assignment.name]
-            if assignment.axis == 0:
+            if assignment.axis == 2:
+                rows, cols = index // value.shape[1], index % value.shape[1]
+                inverse_a, inverse_b = metric.inverses[assignment.name]
+                gram = inverse_b[rows[:, None], rows] * inverse_a[cols[:, None], cols]
+                total += .5 * (delta @ torch.linalg.solve(gram, delta))
+            elif assignment.axis == 0:
                 weight = torch.linalg.inv(metric.inverses[assignment.name][1][index][:, index])
                 total += .5 * ((weight @ delta) * (delta @ a)).sum()
             else:
@@ -143,27 +129,43 @@ class FixedCondition:
                 total += .5 * ((b @ delta) * (delta @ weight)).sum()
         return total.clamp_min(0)
 
-    def impose(self, parameters, live):
-        target = {name: value.clone() for name, value in parameters.items()}
-        free = {name: mask.clone() for name, mask in live.items()}
-        for assignment in self.assignments:
-            assignment.install(target)
-            index = assignment.index.to(free[assignment.name].device)
-            if assignment.axis == 0:
-                free[assignment.name][index] = False
-            else:
-                free[assignment.name][:, index] = False
-        return target, free
-
     def cpu(self):
         return FixedCondition(tuple(Assignment(part.name, part.axis, part.index.cpu(), part.value.cpu())
                                     for part in self.assignments))
 
 @dataclass(frozen=True)
+class Merge:
+    incoming: tuple[str, ...]
+    output: str
+    first: int
+    second: int
+    width: int
+
+    @property
+    def names(self):
+        return (*self.incoming, self.output)
+
+
+@dataclass(frozen=True)
+class Bilinear:
+    names: tuple[str, ...]
+    index: torch.Tensor
+    kind: str
+    left: torch.Tensor
+    right: torch.Tensor
+
+
+@dataclass(frozen=True)
+class QueryBias:
+    names: tuple[str, ...]
+    index: torch.Tensor
+
+
+@dataclass(frozen=True)
 class CanonicalRewrite:
     name: str
     conditions: tuple
-    apply: Callable
+    effect: Merge | Bilinear | QueryBias | None
 
     def candidates(self):
         return (RewriteChoice(self, condition) for condition in self.conditions)
@@ -178,27 +180,9 @@ class RewriteChoice:
     def name(self):
         return self.structure.name
 
-    def apply(self, parameters):
-        self.structure.apply(parameters)
-
     def cpu(self):
         condition = self.condition.cpu()
-        return RewriteChoice(CanonicalRewrite(self.name, (condition,), self.structure.apply), condition)
-
-    def reward(self, parameters, initial, edges=(), live=None):
-        from pruning.nnprune.sharing import Equalities, InfeasibleEquality, removed
-        before = removed(parameters, initial, edges)
-        live = live if live is not None else {name: torch.ones_like(value, dtype=torch.bool) for name, value in parameters.items()}
-        after, free = self.condition.impose(parameters, live)
-        edges = (*edges, *self.condition.edges)
-        try:
-            if edges:
-                Equalities(edges, {name: value.shape for name, value in after.items()},
-                           next(iter(after.values())).device).feasible(after, free)
-        except InfeasibleEquality:
-            return 0
-        self.structure.apply(after)
-        return removed(after, initial, edges) - before
+        return RewriteChoice(CanonicalRewrite(self.name, (condition,), self.structure.effect), condition)
 
 
 def condition_groups(structures):
@@ -208,20 +192,6 @@ def condition_groups(structures):
         for condition in range(len(structure.conditions)):
             groups.setdefault(id(structure.parts), []).append((index, condition))
     return list(groups.values())
-
-
-@torch.no_grad()
-def canonicalize(structures, parameters):
-    changed = False
-    while True:
-        progress = False
-        for structure in structures:
-            members = (structure.satisfied(parameters) & structure.active(parameters)).nonzero().flatten()
-            if len(members):
-                structure.apply(parameters, members)
-                progress = changed = True
-        if not progress:
-            return changed
 
 
 def neuron_structures(parameters, incoming, outgoing, activation, *, index=None, prefix="neuron", extra=()):
@@ -265,14 +235,15 @@ def attention_structures(parameters, names, heads, rotary, *, nested=False, cons
     structures = list(neuron_structures(parameters, v, o, identity, prefix="value"))
     scores = score_dims(heads, width, rotary)
     parts = (ParameterSlice(q, 0, scores), ParameterSlice(k, 0, scores))
-    key_width = parameters[k][0].shape[1] + int(constrain_key_bias and parameters[k][1] is not None)
+    # RoPE rotates key biases by position; only nonrotary biases are free softmax shifts.
+    key_width = parameters[k][0].shape[1] + int((rotary or constrain_key_bias) and parameters[k][1] is not None)
     conditions = (ZeroCondition(q, 0, scores), ZeroCondition(k, 0, scores, key_width))
     structures.append(Structure("query_key", parts, conditions))
     if nested:
         rows = head_rows(heads, width)
         extra = (ParameterSlice(q, 0, rows), ParameterSlice(k, 0, rows))
         structures.extend(neuron_structures(parameters, v, o, identity, index=rows, prefix="head", extra=extra))
-    if parameters[k][1] is not None:
+    if not rotary and parameters[k][1] is not None:
         bias_column = torch.tensor([[parameters[k][0].shape[1]]], device="cpu")
         structures.append(Structure("key_bias", (ParameterSlice(k, 1, bias_column),), ()))
     return structures

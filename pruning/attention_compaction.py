@@ -152,22 +152,11 @@ class CompactAttention(nn.Module):
 
 
 @torch.no_grad()
-def compact_attention(module):
-    if not type(module).__module__.startswith(("transformers.models.opt.", "transformers.models.llama.")):
-        return module
-    rotary = hasattr(module, "o_proj")
-    output = getattr(module, "o_proj" if rotary else "out_proj", None)
-    projections = [getattr(module, name, None) for name in ("q_proj", "k_proj", "v_proj")]
-    if not all(type(layer) is nn.Linear for layer in [*projections, output]):
-        return module
-    query, key, value = projections
+def compact_attention(module, group):
+    rotary = group.rotary
+    query, key, value = module.q_proj, module.k_proj, module.v_proj
+    output = getattr(module, 'o_proj' if rotary else 'out_proj')
     head_dim = module.head_dim
-    parameters = [parameter for layer in [*projections, output] for parameter in layer.parameters()]
-    if len({id(parameter) for parameter in parameters}) != len(parameters):
-        return module
-    if (query.out_features % head_dim or query.out_features != key.out_features or
-            query.out_features != value.out_features or output.in_features != query.out_features):
-        return module
     grouped = defaultdict(list)
     changed = False
     for head, rows in enumerate(torch.arange(query.out_features, device=query.weight.device).view(-1, head_dim)):

@@ -3,16 +3,8 @@ from __future__ import annotations
 import copy
 import torch
 import torch.nn as nn
-from pruning.nnprune.canonicalize.attention import canonicalize_attention
-from pruning.nnprune.canonicalize.gated import canonicalize_gated
-from pruning.nnprune.canonicalize.mlp import canonicalize_mlp_tensors
-from pruning.nnprune.network import linear_chains
-
-
-def full(module):
-    """A linear module's weight with its bias as the last column."""
-    return (torch.cat((module.weight.detach(), module.bias.detach()[:, None]), 1)
-            if module.bias is not None else module.weight.detach().clone())
+from pruning.nnprune.canonicalize import canonicalize
+from pruning.nnprune.network import discover, full
 
 
 class TorchProblem:
@@ -49,35 +41,13 @@ class TorchProblem:
         return self.total - sum(int((~mask).sum()) for mask in self.extra["pruned_coordinates"].values()) - self.extra.get('shared_parameters', 0)
 
     def canonical_groups(self):
-        """Canonical groups among the pruned modules: MLP chains as (names, activations), gated MLPs and attention."""
-        if not hasattr(self, "_canonical_groups"):
-            modules = self.affine_modules()
-            chains = self.linear_chains() if hasattr(self, "linear_chains") else linear_chains(self.model)
-            gated = self.gated_groups() if hasattr(self, "gated_groups") else []
-            attention = self.attention_groups() if hasattr(self, "attention_groups") else []
-            self._canonical_groups = (
-                [(names, activations) for names, activations in chains if set(names) <= modules.keys()],
-                [group for group in gated if set(group.names) <= modules.keys()],
-                [group for group in attention if set(group.names) <= modules.keys()])
+        if not hasattr(self, '_canonical_groups'):
+            self._canonical_groups = discover(self.model, self.affine_modules())
         return self._canonical_groups
 
     def canonicalize(self, values):
-        """Rewrite parameter values in place without changing tensor shapes or the model graph."""
-        modules, (chains, gated, attention) = self.affine_modules(), self.canonical_groups()
-        for names, activations in chains:
-            if set(names) <= values.keys():
-                canonicalize_mlp_tensors([values[name][:, :modules[name].in_features] for name in names],
-                                         [values[name][:, -1] if modules[name].bias is not None else None for name in names],
-                                         activations)
-        for group in gated:
-            if set(group.names) <= values.keys():
-                canonicalize_gated(*(values[name] for name in group.names))
-        for group in attention:
-            if set(group.names) <= values.keys():
-                extended = self.extra.get("attention_constraints", False)
-                constants = self.attention_constants(group) if extended and hasattr(self, "attention_constants") else None
-                canonicalize_attention(*(values[name] for name in group.names), group.heads, group.rotary,
-                                       extended=extended, constant_inputs=constants)
+        fans = {name: module.in_features for name, module in self.affine_modules().items()}
+        return canonicalize(values, fans, self.canonical_groups(), extended=self.extra.get('attention_constraints', False))
 
     def canonical_removed(self):
         """Extra logical removals from fixed-shape canonicalization, without changing pruning state."""

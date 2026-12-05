@@ -11,7 +11,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from pruning.nnprune.network import independent_linears, linear_pairs
+from pruning.nnprune.network import discover
 from pruning.nnprune import network
 from pruning import attention_compaction
 from pruning.attention_compaction import slice_linear
@@ -52,52 +52,36 @@ def model_bytes(model):
     return storage_bytes([*model.parameters(), *model.buffers()])
 
 
-def silent(module):
-    return module.weight.eq(0).all(1) & (module.bias.eq(0) if module.bias is not None else True)
-
-
-@torch.no_grad()
-def compact_chain(container, indices):
-    for first, second in zip(indices, indices[1:]):
-        keep = ~container[second].weight.eq(0).all(0)
-        if not keep.all():
-            container[first] = slice_linear(container[first], keep)
-            container[second] = slice_linear(container[second], keep, 1)
-
-
-@torch.no_grad()
-def _slim_pass(model):
-    independent = independent_linears(model)
-    for modules, names, _ in list(linear_pairs(model, independent)):
-        compact_chain(modules, names)
-    for block in list(model.modules()):
-        for name, child in list(block.named_children()):
-            output = getattr(child, "o_proj", getattr(child, "out_proj", None))
-            projections = [getattr(child, key, None) for key in ("q_proj", "k_proj", "v_proj")]
-            if independent(*projections, output):
-                block.add_module(name, attention_compaction.compact_attention(child))
-        if all(hasattr(block, key) for key in ("gate_proj", "up_proj", "down_proj", "act_fn")):
-            gate, up, down = block.gate_proj, block.up_proj, block.down_proj
-            if not independent(gate, up, down):
-                continue
-            dead = down.weight.eq(0).all(0) | silent(up)
-            if bool(block.act_fn(gate.weight.new_zeros(1)).eq(0).all()):
-                dead |= silent(gate)
-            if dead.any():
-                block.gate_proj = slice_linear(gate, ~dead)
-                block.up_proj = slice_linear(up, ~dead)
-                block.down_proj = slice_linear(down, ~dead, 1)
+def replace_module(model, name, replacement):
+    if not name:
+        return replacement
+    parent, _, child = name.rpartition('.')
+    model.get_submodule(parent).add_module(child, replacement)
     return model
 
 
+@torch.no_grad()
 def slim(model):
-    """Remove independent MLP and attention dimensions while preserving residual widths."""
-    model = attention_compaction.compact_attention(model)
-    while True:
-        before = sum(parameter.numel() for parameter in model.parameters())
-        _slim_pass(model)
-        if sum(parameter.numel() for parameter in model.parameters()) == before:
-            return model
+    """Shrink canonicalized groups discovered by the same adapter used during pruning."""
+    chains, gated, attention = discover(model)
+    for names, _ in chains:
+        for first, second in zip(names, names[1:]):
+            incoming, outgoing = model.get_submodule(first), model.get_submodule(second)
+            keep = outgoing.weight.ne(0).any(0)
+            if not keep.all():
+                replace_module(model, first, slice_linear(incoming, keep))
+                replace_module(model, second, slice_linear(outgoing, keep, 1))
+    for group in gated:
+        gate, up, down = (model.get_submodule(name) for name in group.names)
+        keep = down.weight.ne(0).any(0)
+        if not keep.all():
+            replace_module(model, group.gate, slice_linear(gate, keep))
+            replace_module(model, group.up, slice_linear(up, keep))
+            replace_module(model, group.down, slice_linear(down, keep, 1))
+    for group in attention:
+        name = group.q.rpartition('.')[0]
+        model = replace_module(model, name, attention_compaction.compact_attention(model.get_submodule(name), group))
+    return model
 
 
 class CSRWeight(nn.Module):
