@@ -12,8 +12,6 @@ class TorchProblem:
 
     def snapshot(self):
         return {"parameters": {name: value.detach().clone()
-                                if getattr(self, "snapshot_device", None) is None else
-                                value.detach().to(self.snapshot_device, copy=True)
                                 for name, value in self.model.state_dict().items()},
                 "structure": copy.deepcopy(self.extra)}
 
@@ -30,9 +28,6 @@ class TorchProblem:
 
     def affine_modules(self):
         return {name: module for name, module in self.model.named_modules() if type(module) is nn.Linear}
-
-    def outside_removed(self):
-        return 0
 
     def prepare(self, index):
         return {}

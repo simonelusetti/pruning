@@ -98,6 +98,16 @@ def current_branch(branch, *, strict=False):
 def execution_config(config):
     values = OmegaConf.to_container(canonical_config(config), resolve=True)
     values["branch"] = current_branch(values["branch"], strict=True)
+    retired = {'branch': ('factor_backend',), 'sampling': ('b_checkpoint',),
+               'runtime': ('state_device', 'snapshot_device', 'scratch'),
+               'protocol': ('reporting_every',)}
+    for group, fields in retired.items():
+        for field in fields:
+            if field in values.get(group, {}):
+                raise ValueError(f'Retired execution setting {group}.{field}')
+    for field in ('cg_stop', 'accounting_modules'):
+        if field in values['branch'].get('options', {}):
+            raise ValueError(f'Retired execution setting branch.options.{field}')
     values.setdefault('sharing', {})
     return OmegaConf.create(values)
 
@@ -107,6 +117,7 @@ def plot_config(config):
     values = OmegaConf.to_container(canonical_config(config), resolve=True)
     branch = values["branch"]
     if branch["name"] == "pruning":
+        branch.setdefault('factor_backend', 'memory')
         candidate = branch.pop("candidates")
         branch["name"] = "singular" if candidate == "weights" else "joint_submodular"
         branch["unit"] = {"weights": "weight", "both": "both", "structure": "neuron"}[candidate]
@@ -123,12 +134,18 @@ def compatible(first, second):
 
 def comparable(config, *, resources=False, ignore=()):
     values = OmegaConf.to_container(canonical_config(config), resolve=True)
+    if values['branch']['name'] == 'pruning':
+        values['branch'].setdefault('factor_backend', 'memory')
     values["branch"] = current_branch(values["branch"])
     branch = values["branch"]
     if branch['name'] == 'pruning' and branch['candidates'] != 'weights':
         values['sharing_policy'] = repr(sorted(values['sharing'].items())) if 'sharing' in values else 'legacy_fixed_heads'
     branch.setdefault("affine", True)
     branch.setdefault("embedding_head", False)
+    if branch['name'] == 'pruning':
+        options = branch.setdefault('options', {})
+        options.setdefault('cg_stop', 'residual')
+        options.setdefault('accounting_modules', options.get('modules', 'all'))
     if branch["name"] == "pruning" and branch["candidates"] != "weights":
         branch.setdefault("constraint_patterns", "basic")
     exclude = ["forge.*", "protocol.save_model", "protocol.candidate_selection",

@@ -7,7 +7,6 @@ b_sequences: 128
 b_context: ${sampling.context}
 b_tokens: 0
 b_batch_size: 1
-b_checkpoint: false
 activation_batch_size: 1
 selection_sequences: 4
 selection_context: ${sampling.context}

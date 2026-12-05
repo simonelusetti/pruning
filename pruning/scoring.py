@@ -120,7 +120,7 @@ def equality_cost(condition, parameters, metric):
         def precondition(self, values):
             return {'equality': values['equality'] / diagonal.clamp_min(torch.finfo(diagonal.dtype).tiny)}
     rhs = {'equality': residual}
-    solved, _, positive, _ = conjugate_gradient(
+    solved, _, positive = conjugate_gradient(
         ConstraintMetric(), rhs, {'equality': torch.ones_like(residual, dtype=torch.bool)},
         tolerance=1e-6 * math.sqrt(dot(rhs, rhs)), iterations=max(100, 2 * len(residual)))
     error = ConstraintMetric().product(solved)['equality'] - residual

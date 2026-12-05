@@ -61,7 +61,7 @@ The internal method is `branch=pruning`:
 | `both` | Individual parameters and structural conditions; former submodular |
 | `structure` | Structural conditions only |
 
-All modes use model-reference K-FAC/Fisher damage and full compensation. Global budget allocation is the default. Old Joint, Classic, spread scoring, label-based damage and uncompensated pruning are retired.
+All modes use model-reference K-FAC/Fisher damage and full compensation. Global budget allocation is the default. Classification uses categorical outputs, including two outputs for binary tasks; the separate Bernoulli path is retired. Old Joint, Classic, spread scoring, label-based damage and uncompensated pruning are retired.
 
 Defaults are individual candidates, one substep per step, additive structural damage (`sum`), module curvature off and sharing off. Request `constraint` damage and between-substep curvature refresh explicitly when you want them.
 
@@ -70,18 +70,21 @@ A structural condition describes a parameter change; its associated canonicaliza
 | Setting | Purpose |
 | --- | --- |
 | `schedule=single_step\|multi_step` | Start from dense for one target, or retain changes across successive targets |
-| `schedule.target`, `schedule.step_size` | Cumulative deletion fraction and increment, relative to the original pruning denominator |
+| `schedule.target`, `schedule.step_size` | Cumulative deletion fraction and increment within the original selected pruning pool |
 | `branch.substeps`, `branch.substep_curvature` | Inner cycles per step; optionally refresh curvature between them |
 | `branch.scope=global\|local` | One global budget or separate quotas per solve unit |
 | `branch.module_curvature` | Estimate each parent module after earlier modules have been pruned; requires local allocation |
 | `branch.moduel_damage=sum\|constraint` | Sum individual costs, or jointly price each structural condition; the spelling is intentional in the current config |
 | `branch.constraint_patterns=basic\|attention` | Coordinate-zero conditions, or additional finite attention identities in constraint mode |
 | `branch.embedding_head` | Include token embeddings and the vocabulary head; tied weights count once |
-| `branch.factor_backend=memory\|streaming` | Keep factors in memory or spill them to disk |
 | `sampling.*`, `branch.estimation.*` | Calibration, reporting data, curvature precision and damping |
 | `protocol.save_model`, `profiling.enabled` | Save reported bare models and measure compacted inference copies; both default on |
 
-Curvature ignores cross-module Fisher interactions. Linear blocks use K-FAC; vocabulary blocks use a feasible approximation that accounts for tied embedding/output uses together. Normalization and positional parameters remain outside the candidate pool. See [research agreements](handoff/RESEARCH.md) for the assumptions and comparison rules, and [configuration presets](conf/) for full options. `runtime=llama` keeps selection state and rollback snapshots on CPU while the model runs on CUDA.
+Curvature ignores cross-module Fisher interactions. Linear blocks use K-FAC; vocabulary blocks use a feasible approximation that accounts for tied embedding/output uses together. Normalization and positional parameters remain outside the candidate pool. See [research agreements](handoff/RESEARCH.md) for the assumptions and comparison rules, and [configuration presets](conf/) for full options.
+
+Internal pruning keeps factors, selection state and rollback snapshots on the model device. Disk-backed factors, separate CPU placement and activation checkpointing are retired. Curvature precision remains configurable; compensation uses residual convergence with configurable tolerance/iteration limits and retains FP32 residual refinement. These numerical choices are separate from the curvature approximations and module scheduling.
+
+Internal deletion targets count exactly the selected pruning pool, including embeddings/head when enabled. There is no separate accounting-module selection. Plots still report removals as a percentage of all unique parameters in the full model.
 
 Optional sharing proposes `X-Y=0` constraints. Add only the granularities you want:
 
@@ -122,11 +125,11 @@ The quick benchmarks are **Berman / SimpleNN / MNIST** and **OPT-125M**. Larger 
 | FLAP | `llama_flap` | LLaMA-7B |
 | LLM-Pruner | `llama_llm_pruner` | LLaMA-7B |
 
-Select `branch=native_<method> protocol=paper`. Native language programs support single-step runs; native Berman also supports its iterative sweep. Baseline target arguments may describe a different sparsity denominator from measured total-model removal. The [baseline guide](pruning/baselines/README.md) records calibration, native metrics, pinned environments and reproduction limits.
+Select `branch=native_<method> protocol=paper` with `validation=false`. Baselines use only the authors' native evaluation; the additional common-runner evaluation mode is retired. Native language programs support single-step runs; native Berman also supports its iterative sweep. Baseline target arguments may describe a different sparsity denominator from measured total-model removal. The [baseline guide](pruning/baselines/README.md) records calibration, native metrics, pinned environments and reproduction limits.
 
 ## Results and plots
 
-Forge stores runs under `outputs/xps/<experiment>/<run>/`, with saved configurations, status and scalar logs. `result.json` contains the scientific curve and links to model artifacts. By default, every reported point, including the dense reference, saves a **bare pruning model** in that run's `checkpoints/`. Internal checkpoints retain sharing/mask metadata; native checkpoints retain their own model representation. These are independent of inference compaction and omit curvature and optimizer state.
+Forge stores runs under `outputs/xps/<experiment>/<run>/`, with saved configurations, status and scalar logs. `result.json` contains the scientific curve and links to model artifacts. Every evaluated internal step records held-out loss and plot data; reporting cannot be skipped between targets. By default, every evaluated point, including the dense reference and rejected steps, saves a **bare pruning model** in that run's `checkpoints/`. Internal checkpoints retain sharing/mask metadata; native checkpoints retain their own model representation. These are independent of inference compaction and omit curvature and optimizer state.
 
 At evaluated steps, loss is measured on the pruning model. A separate copy uses the same canonicalization engine, then is physically compacted, checked for output equivalence and profiled. Pruning and compaction share model-structure discovery. Later pruning continues from the bare state. Dense/CSR storage and sharing dictionaries are available; physical removal also eliminates supported unused dimensions and attention computations. This is not a universal optimal deployment compiler, and generic rank-factor storage is not implemented.
 

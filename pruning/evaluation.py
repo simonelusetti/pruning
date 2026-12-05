@@ -19,14 +19,12 @@ def tensor_batches(data, batch_size):
 
 def prediction_loss(output, labels, likelihood="auto", variance=1.):
     output = output.logits if hasattr(output, "logits") else output
-    if likelihood == "auto":
-        likelihood = "bernoulli" if output[:1].numel() == 1 else "categorical"
-    if likelihood == "categorical":
+    if likelihood in {"auto", "categorical"}:
         values = F.cross_entropy(output.reshape(-1, output.shape[-1]), labels.reshape(-1), reduction="none")
-    elif likelihood == "bernoulli":
-        values = F.binary_cross_entropy_with_logits(output, labels.to(output).reshape_as(output), reduction="none")
-    else:
+    elif likelihood == "gaussian":
         values = .5 * ((output - labels.reshape_as(output)).square() / variance + torch.log(output.new_tensor(2 * torch.pi * variance)))
+    else:
+        raise ValueError(f"Unsupported likelihood: {likelihood}; classification uses categorical outputs")
     return values.reshape(len(output), -1).mean(1)
 
 

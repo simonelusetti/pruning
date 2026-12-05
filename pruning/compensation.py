@@ -8,12 +8,11 @@ from pruning import constraints
 
 
 @torch.no_grad()
-def masked_cg(metric, reference, start, free, *, rtol, iterations, stop="residual", equalities=None):
+def masked_cg(metric, reference, start, free, *, rtol, iterations, equalities=None):
     """Minimise 0.5 (V-W)' F (V-W) over the free coordinates; the rest stay at `start`.
 
-    `stop=residual` ends when the residual falls to `rtol` times the gradient at W on the free coordinates (the
-    scale of the fixed deletions); `stop=damage` ends when an iteration lowers that quadratic, the predicted damage,
-    by less than `rtol` times its value. This is one CG solve in the factors' precision. Below float64, a solve that
+    Stop when the residual falls to `rtol` times the gradient at W on the free coordinates (the
+    scale of the fixed deletions). This is one CG solve in the factors' precision. Below float64, a solve that
     stalls above its tolerance (a heavily pruned module) is then refined: float64 residuals from float64 copies of the
     factors, made only then because they cost memory, and corrections in the factors' precision."""
     def project(values):
@@ -30,11 +29,10 @@ def masked_cg(metric, reference, start, free, *, rtol, iterations, stop="residua
         def precondition(self, values):
             return project(self.curvature.precondition(values))
 
-    def state(curvature, value, target):
+    def residual(curvature, value, target):
         delta = {name: value[name] - target[name] for name in value}
         product = curvature.product(delta)
-        damage = .5 * dot(delta, product)
-        return project({name: tensor.neg_() for name, tensor in product.items()}), damage
+        return project({name: tensor.neg_() for name, tensor in product.items()})
 
     def norm(values):
         return math.sqrt(dot(values, values))
@@ -48,7 +46,7 @@ def masked_cg(metric, reference, start, free, *, rtol, iterations, stop="residua
     initial_value = {name: torch.where(free[name], reference[name], tensor) for name, tensor in start.items()}
     if equalities is not None:
         initial_value = equalities.feasible(initial_value, free)
-    initial = norm(state(curvature, initial_value, target)[0])
+    initial = norm(residual(curvature, initial_value, target))
     roundoff = 0.
     if equalities is not None:
         # A feasible equality can leave only subtraction roundoff in the tangent gradient.
@@ -60,43 +58,37 @@ def masked_cg(metric, reference, start, free, *, rtol, iterations, stop="residua
     tolerance = max(rtol * initial, roundoff)
     count, positive, converged = 0, True, initial <= roundoff
     if not converged:
-        current, now = state(curvature, value, target)
-        step, count, positive, settled = conjugate_gradient(
+        current = residual(curvature, value, target)
+        step, count, positive = conjugate_gradient(
             metric if equalities is None else TangentMetric(metric), current, free,
-            tolerance=roundoff if stop == "damage" else tolerance, iterations=iterations,
-            patience=50 if lower else None, damage=now if stop == "damage" else None, drop=rtol)
+            tolerance=tolerance, iterations=iterations, patience=50 if lower else None)
         for name in value:
             value[name] += step[name]
-        converged = settled if stop == "damage" else norm(state(curvature, value, target)[0]) <= tolerance
+        converged = norm(residual(curvature, value, target)) <= tolerance
     if not converged and positive and lower:
         curvature = metric.to(torch.float64, names=reference)
         target = {name: tensor.double() for name, tensor in reference.items()}
-        initial = norm(state(curvature, {name: tensor.double() for name, tensor in initial_value.items()}, target)[0])
+        initial = norm(residual(curvature, {name: tensor.double() for name, tensor in initial_value.items()}, target))
         tolerance = max(rtol * initial, roundoff)
-        value, previous = {name: tensor.double() for name, tensor in value.items()}, None
+        value = {name: tensor.double() for name, tensor in value.items()}
         while count < iterations and positive:
-            current, now = state(curvature, value, target)
-            converged = (norm(current) <= tolerance if stop == "residual" else
-                         previous is not None and previous - now <= rtol * now)
-            if converged:
+            current = residual(curvature, value, target)
+            if norm(current) <= tolerance:
                 break
-            previous = now
-            step, used, positive, _ = conjugate_gradient(
+            step, used, positive = conjugate_gradient(
                 metric if equalities is None else TangentMetric(metric),
                 {name: tensor.to(working) for name, tensor in current.items()}, free,
-                tolerance=roundoff if stop == "damage" else max(tolerance, 1e-3 * norm(current)),
-                iterations=iterations - count, patience=50, damage=now if stop == "damage" else None, drop=rtol)
+                tolerance=max(tolerance, 1e-3 * norm(current)),
+                iterations=iterations - count, patience=50)
             count += max(used, 1)
             for name in value:
                 value[name] += step[name].double()
     if not positive:
         raise RuntimeError("masked CG encountered nonpositive curvature")
-    residual = norm(state(curvature, value, target)[0])
-    relative = residual / initial if initial > 0 else 0.
-    if stop == "residual":
-        converged = residual <= tolerance
-    if not converged:
-        raise RuntimeError(f"masked CG ({stop}) did not converge in {iterations} iterations; relative residual={relative:g}")
+    final = norm(residual(curvature, value, target))
+    relative = final / initial if initial > 0 else 0.
+    if not final <= tolerance:
+        raise RuntimeError(f"masked CG did not converge in {iterations} iterations; relative residual={relative:g}")
     value = {name: tensor.to(start[name].dtype) for name, tensor in value.items()}
     return value if equalities is None else equalities.feasible(value, free)
 
@@ -106,10 +98,10 @@ def damage(metric, reference, value):
     return .5 * dot(delta, metric.product(delta))
 
 
-def compensate(metric, reference, target, free, *, edges=(), rtol, iterations, stop):
+def compensate(metric, reference, target, free, *, edges=(), rtol, iterations):
     """Return compensated values and predicted damage without reading or installing model state."""
     equalities = (constraints.Equalities(edges, {name: value.shape for name, value in reference.items()},
                                         next(iter(reference.values())).device) if edges else None)
     solved = masked_cg(metric, reference, target, free, rtol=rtol, iterations=iterations,
-                       stop=stop, equalities=equalities)
+                       equalities=equalities)
     return solved, damage(metric, reference, solved)

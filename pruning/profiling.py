@@ -261,8 +261,6 @@ def measure_problem(problem, cfg):
     settings = cfg.get("profiling", {"enabled": False})
     if not settings.get("enabled", False):
         return {"status": "disabled"}
-    if hasattr(problem, "inference"):
-        return problem.inference()
     args, kwargs = problem.inference_inputs(settings.batch_size)
     result = measure_model(problem.model, args, kwargs, problem.device, cfg.compaction, settings)
     if result["status"] == "error":

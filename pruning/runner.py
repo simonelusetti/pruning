@@ -1,18 +1,13 @@
 from __future__ import annotations
 
-import contextlib
 import math
-from pathlib import Path
 import random
-import tempfile
 import time
 
 import torch
 from omegaconf import OmegaConf
 from pruning.state import PruningState
-from pruning.paths import SCRATCH
 from pruning.curvature.kfac import kronecker_factors, load_metric
-from pruning.models.language import decoder_layers
 from pruning.scoring import score, score_weights
 from pruning.ranking import rank, rank_weights
 from pruning.compensation import compensate
@@ -24,22 +19,18 @@ from pruning.evaluation import loss_change
 from pruning.profiling import measure_problem
 from pruning.results import Recorder
 
-SUPPORTED = {"mnist": {"pruning"}, "opt": {"pruning", "native"}, "llama": {"pruning", "native"}}
-
 
 def label(branch, *, language=False):
-    """Method name in plots, including internal-method settings."""
-    if branch.name == "pruning":
-        parts = [branch.candidates, branch.scope]
-        if language and branch.embedding_head:
-            parts += ["embedding/head"]
-        parts += ["module curvature"] if branch.module_curvature else []
-        if branch.candidates != "weights":
-            parts += [f"{branch.moduel_damage} damage"]
-        parts += [f"{branch.substeps} substeps"] if branch.get("substeps", 1) > 1 else []
-        parts += ["substep curvature"] if branch.get("substep_curvature") else []
-        return " · ".join(parts)
-    return branch.get("label", branch.name)
+    """Internal-method name in plots, including its settings."""
+    parts = [branch.candidates, branch.scope]
+    if language and branch.embedding_head:
+        parts += ["embedding/head"]
+    parts += ["module curvature"] if branch.module_curvature else []
+    if branch.candidates != "weights":
+        parts += [f"{branch.moduel_damage} damage"]
+    parts += [f"{branch.substeps} substeps"] if branch.get("substeps", 1) > 1 else []
+    parts += ["substep curvature"] if branch.get("substep_curvature") else []
+    return " · ".join(parts)
 
 
 def validate(cfg):
@@ -63,19 +54,19 @@ def validate(cfg):
         raise ValueError("schedule needs mode=multi_step|single_step, target in [0,1], positive step_size and max_steps")
     if not isinstance(cfg.validation, bool):
         raise ValueError("validation must be true or false")
-    if paper and (method != "native" or cfg.validation):
-        raise ValueError("protocol=paper needs a native branch and validation=false; use protocol=default for validation")
+    if paper != (method == "native") or paper and cfg.validation:
+        raise ValueError("Native baselines require protocol=paper and validation=false; internal pruning uses protocol=default")
     if method == "native":
         from pruning.baselines.specs import SPECS
         if schedule.mode == "multi_step" and not SPECS[cfg.branch.options.program].get("multi_step", False):
             raise ValueError("This native launcher supports a single step from dense; use schedule=single_step")
-    if not paper and (family not in SUPPORTED or method not in SUPPORTED[family]):
+    if not paper and (family not in {"mnist", "opt", "llama"} or method != "pruning"):
         raise ValueError(f"unsupported benchmark/method: {cfg.benchmark.name}/{method}")
     p, s = cfg.protocol, cfg.sampling
     if p.rho < 0 or p.n_sigma < 0:
         raise ValueError("invalid validation margin")
-    if p.reporting_every < 0 or s.refresh not in {"fixed", "estimate"}:
-        raise ValueError("invalid reporting cadence or calibration refresh (fixed or estimate)")
+    if s.refresh not in {"fixed", "estimate"}:
+        raise ValueError("invalid calibration refresh (fixed or estimate)")
     if family in {"opt", "llama"} and cfg.branch.get("estimation", {}).get("n") is not None:
         raise ValueError("language curvature uses the whole calibration sample; size it with sampling.calibration_sequences")
     if min(s.calibration_sequences, s.b_sequences) < 1 or s.b_tokens < 0:
@@ -93,10 +84,6 @@ def validate_pruning(branch):
         raise ValueError("scope must be local or global; candidates must be weights, both or structure")
     if branch.module_curvature and branch.scope != "local":
         raise ValueError("module_curvature requires scope=local")
-    if branch.factor_backend not in {"memory", "streaming"}:
-        raise ValueError("factor_backend must be memory or streaming")
-    if branch.factor_backend == "streaming" and branch.module_curvature:
-        raise ValueError("module_curvature already holds one module's factors at a time")
     if not isinstance(branch.substeps, int) or branch.substeps < 1 or not isinstance(branch.substep_curvature, bool):
         raise ValueError("substeps must be positive and substep_curvature boolean")
     if branch.substep_curvature and branch.substeps < 2:
@@ -105,26 +92,8 @@ def validate_pruning(branch):
         raise ValueError("embedding_head must be boolean")
 
 
-class Store:
-    """Tensors kept in memory, or spilled to a scratch directory when a model's factors exceed memory."""
-    def __init__(self, directory: Path | None = None):
-        self.directory, self.items = directory, {}
-
-    def __setitem__(self, key, value):
-        if self.directory is None:
-            self.items[key] = value
-        else:
-            path = self.items.get(key, self.directory / f"{len(self.items)}.pt")
-            torch.save(value, path)
-            self.items[key] = path
-
-    def get(self, key, device):
-        value = self.items[key]
-        return value if self.directory is None else torch.load(value, map_location=device, weights_only=True)
-
-
 class Pruner:
-    def __init__(self, problem, branch, *, sampling, state_device=None, scratch=None):
+    def __init__(self, problem, branch, *, sampling):
         validate_pruning(branch)
         if branch.moduel_damage not in {"sum", "constraint"}:
             raise ValueError("moduel_damage must be sum or constraint")
@@ -139,18 +108,18 @@ class Pruner:
         if 'global' in configuration.values() and (branch.scope != 'global' or branch.module_curvature):
             raise ValueError('Global sharing pairs require scope=global and module_curvature=false')
         self.problem, self.branch, self.sampling = problem, branch, sampling
-        self.scratch, self.curvature_estimates = scratch, 0
+        self.curvature_estimates = 0
         self.dtype = getattr(torch, branch.estimation.dtype)
         self.canonicalization = branch.candidates != "weights"
         self.state = PruningState(problem.model, problem.affine_modules(), problem.canonical_groups(), problem.extra,
-                                  device=state_device or problem.device, sharing=bool(branch.get('sharing')))
+                                  device=problem.device, sharing=bool(branch.get('sharing')))
         self.units = solve_units(self.state.initial, self.state.groups, mode=branch.candidates, sharing=branch.get('sharing', {}))
         self.extended = self.canonicalization and branch.moduel_damage == "constraint" and branch.get("constraint_patterns", "basic") == "attention"
         if self.extended:
             problem.extra["attention_constraints"] = True
 
     def module_groups(self, units):
-        """Solve units grouped by parent module in forward order, for module curvature or factor streaming."""
+        """Solve units grouped by parent module in forward order, for module curvature."""
         if not hasattr(self.problem, "module_group"):
             return [[unit] for unit in units]
         groups = {}
@@ -179,27 +148,11 @@ class Pruner:
             b_inputs=torch.cat(problem.b_sequences).to(x.device) if language else None,
             max_b_tokens=(sampling.b_tokens or None) if language else None,
             a_batch_size=sampling.activation_batch_size if language else None,
-            b_batch_size=sampling.b_batch_size if language else None,
-            checkpoint=decoder_layers(problem.model) if language and sampling.b_checkpoint else ())
+            b_batch_size=sampling.b_batch_size if language else None)
 
-    @contextlib.contextmanager
-    def store(self):
-        """Factors and scores in memory, or in a scratch directory with factor_backend=streaming."""
-        if self.branch.factor_backend == "memory":
-            yield Store()
-            return
-        root = Path(self.scratch or SCRATCH)
-        root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="factors-", dir=root) as directory:
-            yield Store(Path(directory))
-
-    def curvature_substep(self, units, store, estimation):
-        """Curvature substep on an unchanged model; streaming estimates one parent module at a time."""
-        groups = self.module_groups(units) if self.branch.factor_backend == "streaming" else [units]
-        for group in groups:
-            names = [name for names, _ in group for name in names]
-            for name, factors in self.curvature_factors(names, estimation).items():
-                store[name] = tuple(factor.to(self.state.device) for factor in factors)  # on the state device until used
+    def curvature_substep(self, units, factors, estimation):
+        names = [name for names, _ in units for name in names]
+        factors.update(self.curvature_factors(names, estimation))
 
     def step(self, target, progress):
         """Reach one step's target with model-wide or module-local curvature scheduling. Each substep scores, selects deletions,
@@ -207,35 +160,33 @@ class Pruner:
         an equal share of its remaining quota. Evaluation belongs to the outer step driver."""
         branch, problem, started, history, cuts = self.branch, self.problem, time.perf_counter(), [], 0
         before, substeps = problem.remaining(), branch.substeps
-        with self.store() as store:
-            for modules in self.module_groups(self.units) if branch.module_curvature else [self.units]:
-                if branch.module_curvature:
-                    store = Store()
-                self.curvature_substep(modules, store, branch.estimation)
-                groups = [modules] if branch.scope == "global" else [[unit] for unit in modules]
-                for substep_index in range(substeps):
-                    if substep_index and branch.substep_curvature:
-                        self.curvature_substep(modules, store, branch.estimation)
-                    for group in groups:
-                        first = len(history)
-                        remaining = self.required(target, None if branch.scope == "global" else group[0][0])
-                        cuts += self.substep(group, store, math.ceil(remaining / (substeps - substep_index)), history)
-                        for row in history[first:]:
-                            row["substep"] = substep_index
-                        progress(len(history), history, time.perf_counter() - started)
-                # Overlapping candidates (a weight inside a chosen structure) can leave a group short; top it up.
+        for modules in self.module_groups(self.units) if branch.module_curvature else [self.units]:
+            store = {}
+            self.curvature_substep(modules, store, branch.estimation)
+            groups = [modules] if branch.scope == "global" else [[unit] for unit in modules]
+            for substep_index in range(substeps):
+                if substep_index and branch.substep_curvature:
+                    self.curvature_substep(modules, store, branch.estimation)
                 for group in groups:
+                    first = len(history)
                     remaining = self.required(target, None if branch.scope == "global" else group[0][0])
-                    while remaining > 0:
-                        first = len(history)
-                        cuts += self.substep(group, store, remaining, history)
-                        for row in history[first:]:
-                            row["substep"] = substeps
-                        left = self.required(target, None if branch.scope == "global" else group[0][0])
-                        if left >= remaining:
-                            break
-                        remaining = left
-                progress(len(history), history, time.perf_counter() - started)
+                    cuts += self.substep(group, store, math.ceil(remaining / (substeps - substep_index)), history)
+                    for row in history[first:]:
+                        row["substep"] = substep_index
+                    progress(len(history), history, time.perf_counter() - started)
+            # Overlapping candidates (a weight inside a chosen structure) can leave a group short; top it up.
+            for group in groups:
+                remaining = self.required(target, None if branch.scope == "global" else group[0][0])
+                while remaining > 0:
+                    first = len(history)
+                    cuts += self.substep(group, store, remaining, history)
+                    for row in history[first:]:
+                        row["substep"] = substeps
+                    left = self.required(target, None if branch.scope == "global" else group[0][0])
+                    if left >= remaining:
+                        break
+                    remaining = left
+            progress(len(history), history, time.perf_counter() - started)
         return {"module_updates": history, "new_removed": before - problem.remaining(), "neuron_cuts": cuts,
                 "predicted_fisher_damage": sum(row["predicted_fisher_damage"] for row in history)}
 
@@ -246,7 +197,7 @@ class Pruner:
             for names, _ in group:
                 scope = constraints.closure(names, self.state.extra.get('sharing', ()))
                 score_weights(self.state.capture(scope, dtype=self.dtype), names, store, device=self.problem.device)
-            for unit, chosen in rank_weights(group, store, quota, self.problem.device):
+            for unit, chosen in rank_weights(group, store, quota):
                 parameters = self.state.capture(unit[0], dtype=self.dtype)
                 selected = constraints.Resolution(parameters, (unit,), canonicalization=False)
                 rows, cols = chosen.nonzero(as_tuple=True)
@@ -278,7 +229,7 @@ class Pruner:
             metric = load_metric(store, names, device=self.problem.device, live=parameters.live)
             options = self.branch.options
             solved, predicted = compensate(metric, reference, target, free, edges=edges,
-                                            rtol=options.cg_rtol, iterations=options.cg_max_iterations, stop=options.cg_stop)
+                                            rtol=options.cg_rtol, iterations=options.cg_max_iterations)
             values = {name: value.to(self.state.device) for name, value in solved.items()}
             effects = [effect for effect in selected.effects if set(effect.names) <= values.keys()]
             plan = canonicalize(values, selected.fans, selected.groups, effects=effects, extended=selected.extended)
@@ -323,11 +274,6 @@ def run_experiment(cfg, run):
         branch_label += ' · sharing ' + (', '.join(f'{key} {value}' for key, value in sorted(sharing.items())) if sharing else 'off')
     metadata = {"benchmark": cfg.benchmark.name, "method": cfg.branch.name,
                 "label": f"{branch_label} · {execution} · " + ("validated" if cfg.validation else "unchecked")}
-    if cfg.branch.name == "native":
-        from pruning.baselines.native import NativeMethod, NativeProblem
-        problem = NativeProblem(cfg, run)
-        recorder = Recorder(run, {**metadata, **problem.metadata})
-        return run_path(problem, NativeMethod(), cfg, recorder)
     options = OmegaConf.merge(
         OmegaConf.to_container(cfg.benchmark.get("methods", {}).get(cfg.branch.name, OmegaConf.create({})), resolve=True),
         OmegaConf.to_container(cfg.branch.options, resolve=True))
@@ -337,9 +283,8 @@ def run_experiment(cfg, run):
                 key in cfg.get('sharing', {}) for key in ('parameter', 'row', 'column', 'matrix')):
             raise ValueError('embedding_head needs scalar candidates or parameter/row/column/matrix sharing; otherwise disable it')
         problem = LanguageProblem(cfg.benchmark, cfg.sampling, device=cfg.runtime.device,
-                                  snapshot_device=cfg.runtime.get('snapshot_device'), validation=cfg.validation,
+                                  validation=cfg.validation,
                                   modules=options.get('modules', 'all'),
-                                  accounting_modules=options.get('accounting_modules', options.get('modules', 'all')),
                                   embedding_head=cfg.branch.embedding_head)
     else:
         from pruning.models.mnist import MnistProblem
@@ -348,8 +293,7 @@ def run_experiment(cfg, run):
                                likelihood=estimation.get('likelihood', 'auto'), variance=estimation.get('variance', 1.))
     branch = OmegaConf.merge(OmegaConf.to_container(cfg.branch, resolve=True),
                              {"options": options, 'sharing': cfg.get('sharing', {})})
-    method = Pruner(problem, branch, sampling=cfg.sampling,
-                    state_device=cfg.runtime.get('state_device'), scratch=cfg.runtime.scratch)
+    method = Pruner(problem, branch, sampling=cfg.sampling)
     metadata["experiment_generation"] = "constraint-resolution-v1"
     metadata['sharing_implementation'] = 'linear-equalities-v3'
     metadata['resolution_implementation'] = 'original-coordinates-v1'
@@ -359,7 +303,7 @@ def run_experiment(cfg, run):
     if method.canonicalization:
         metadata["bias_bookkeeping"] = "folded-v1"
     if cfg.benchmark.family in {"opt", "llama"}:
-        metadata.update(pruning_modules=list(problem.names), accounting_modules=list(problem.accounting_names))
+        metadata.update(pruning_modules=list(problem.names))
         if problem.vocabulary:
             metadata["vocabulary_curvature"] = {"approximation": "diagonal vocabulary; sum of role factors",
                                                 "blocks": list(problem.vocabulary), "cross_use_terms": False}
@@ -383,7 +327,7 @@ def run_path(problem, method, cfg, recorder):
     dense = measure_problem(problem, cfg)
 
     def model_removed(remaining):
-        return 100 * (denominator - remaining + problem.outside_removed()) / model_total
+        return 100 * (denominator - remaining) / model_total
 
     def metrics():
         """Held-out classification metrics, for problems that define them."""
@@ -439,8 +383,7 @@ def run_path(problem, method, cfg, recorder):
                 validation = loss_change(problem.losses("validation"), validation_reference) if cfg.validation else None
                 selection_seconds = time.perf_counter() - measured
                 measured = time.perf_counter()
-                reporting = (loss_change(problem.losses("reporting"), reporting_reference)
-                             if protocol.reporting_every and (index + 1) % protocol.reporting_every == 0 else None)
+                reporting = loss_change(problem.losses("reporting"), reporting_reference)
                 passed = validation is None or validation["delta"] <= (
                     protocol.n_sigma * validation["se"] + protocol.rho * float(validation_reference.mean()))
                 remaining = problem.remaining()
@@ -456,10 +399,9 @@ def run_path(problem, method, cfg, recorder):
                 for prefix, statistics in (("heldout", reporting), ("selection", validation)):
                     if statistics is not None:
                         row.update({f"{prefix}_{key}": value for key, value in statistics.items()})
-                if reporting is not None:
-                    row.update(metrics())
+                row.update(metrics())
                 row["inference"] = measure_problem(problem, cfg)
-                if protocol.save_model and reporting is not None:
+                if protocol.save_model:
                     recorder.checkpoint(problem, row)
                 active.update(status="complete", **row)
                 recorder.record(row)
@@ -477,13 +419,6 @@ def run_path(problem, method, cfg, recorder):
             raise
     if reason == "target_reached" and denominator - problem.remaining() < math.ceil(schedule.target * denominator):
         reason = "max_steps" if solver_calls >= schedule.max_steps else "target_not_reached"
-    if "heldout_loss" not in accepted:
-        reporting = loss_change(problem.losses("reporting"), reporting_reference)
-        accepted.update({f"heldout_{key}": value for key, value in reporting.items()})
-        recorder.run.push_log({"heldout_loss": reporting["loss"],
-                               "heldout_damage_percent": reporting["damage_percent"]}, step=accepted["step"])
     if protocol.save_model:
-        if "model_artifact" not in accepted:
-            recorder.checkpoint(problem, accepted)
         recorder.result["model_artifact"] = accepted["model_artifact"]
     return recorder.finish(reason, accepted)

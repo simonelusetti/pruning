@@ -1,6 +1,3 @@
 device: cpu
 threads: 8
 python: null
-state_device: ${runtime.device}
-snapshot_device: null
-scratch: null

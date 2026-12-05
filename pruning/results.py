@@ -4,7 +4,6 @@ import json
 import math
 import time
 from contextlib import contextmanager
-from pathlib import Path
 from pruning.checkpoints import save_model
 from pruning.compat.results import result_payload
 
@@ -62,10 +61,7 @@ class Recorder:
         return scalar_metrics(accepted or {})
 
     def checkpoint(self, problem, row):
-        if hasattr(problem, "model"):
-            path = save_model(problem.model, self.run.path / "checkpoints", row["step"],
-                              structure=problem.extra, metadata={"point": dict(row),
-                              **{key: self.result[key] for key in ("benchmark", "method")}})
-        else:
-            path = Path(problem.state["model_artifact"])
+        path = save_model(problem.model, self.run.path / "checkpoints", row["step"],
+                          structure=problem.extra, metadata={"point": dict(row),
+                          **{key: self.result[key] for key in ("benchmark", "method")}})
         row["model_artifact"] = str(path.relative_to(self.run.path))

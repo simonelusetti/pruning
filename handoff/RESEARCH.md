@@ -8,11 +8,11 @@ The main research objective is to make structural ranking outperform individual-
 
 The maintained internal method is `branch=pruning`. Its candidate setting defines the comparison: `weights` is former Singular, `both` is former submodular, and `structure` is structural-only. The word submodular is a historical method label; do not infer a theorem for every enabled condition from that name.
 
-All modes use model-reference K-FAC/Fisher damage, bias-aware scoring and full compensation. There is no affine-off mode. Old Joint, Classic, spread damage, label-reference damage, uncompensated pruning and maintained internal baseline copies are retired. Preserve their historical records without restoring those execution paths.
+All modes use model-reference K-FAC/Fisher damage, bias-aware scoring and full compensation. Compensation uses residual convergence; the alternative damage-improvement stopping rule is retired. Conditional precision refinement remains available for stalled lower-precision solves. There is no affine-off mode. Old Joint, Classic, spread damage, label-reference damage, uncompensated pruning and maintained internal baseline copies are retired. Preserve their historical records without restoring those execution paths.
 
 The quick settings are Berman's SimpleNN on MNIST and OPT-125M; larger settings use LLaMA-7B. Do not add CNN/Fashion-MNIST work. Keep `sources/` intact and consult its papers and original programs before describing or reproducing published methods. Project notes are not published claims.
 
-A **paper-native baseline** uses the method's own published model, calibration and evaluation. Use the pinned `native_*` programs. Our methods on that setting form a comparison; running every method on common calibration is another, controlled protocol. Do not silently substitute one for the other. The [baseline guide](../pruning/baselines/README.md) records current reproduction limits, including checkpoint mirrors and omitted recovery/task suites.
+A **paper-native baseline** uses the method's own published model, calibration and evaluation. Use the pinned `native_*` programs with `protocol=paper` and `validation=false`; this is the only maintained baseline execution mode. Our methods on that setting form a comparison. The additional mode that reloaded native outputs for our validation/reporting windows is retired; preserve its historical records. The [baseline guide](../pruning/baselines/README.md) records current reproduction limits, including checkpoint mirrors and omitted recovery/task suites.
 
 ## What damage and gain mean
 
@@ -65,7 +65,7 @@ Ties persist through future compensation, snapshots and bare checkpoints. Count 
 
 Single-step/multi-step scheduling and validation are independent. Default validation compares each step with the original model, allowing a mean loss increase of 5% of the original loss plus two standard errors of the paired difference. Rejection rolls back and stops. The horizontal +5% plot line is a visual reference, not the full statistical acceptance rule.
 
-Targets use the original pruning denominator; plots use actual measured total-model removal. Structural moves can overshoot, and exhausted candidates can leave a target unmet. Baseline arguments may use different denominators. Do not label their requested fraction as actual model removal.
+Internal targets use the original selected pruning pool, including embeddings/head when enabled; the same pool is eligible for pruning and counted toward the target. Independent accounting-module selections are retired. Plots use actual measured total-model removal against all unique model parameters. Structural moves can overshoot, and exhausted candidates can leave a target unmet. Baseline arguments may use different denominators. Do not label their requested fraction as actual model removal.
 
 Save every reported bare model by default, including the original reference and reported rejected points. Do not save an inference-compacted model in its place. Full model artifacts make later resource measurements possible without redoing pruning. An old loss-only run is still scientific data, but it does not satisfy the saved-model requirement for resource-complete sweeps.
 

@@ -43,7 +43,7 @@ def parameter_count(model, layers_count, names, *, nonzero=False):
 
 
 def language_splits(benchmark, sampling, tokenizer, max_positions, *, validation):
-    """Selection, validation, and reporting token windows shared by every method on a language benchmark."""
+    """Validation and reporting token windows for an internal language-model run."""
     for context in (sampling.context, sampling.b_context, sampling.selection_context, sampling.heldout_context):
         if not 2 <= context <= max_positions:
             raise ValueError("context length is outside the model's position limits")
@@ -70,8 +70,8 @@ def language_splits(benchmark, sampling, tokenizer, max_positions, *, validation
 
 
 class LanguageProblem(TorchProblem):
-    def __init__(self, benchmark, sampling, *, device, snapshot_device=None, validation=False,
-                 modules="all", accounting_modules="all", embedding_head=False):
+    def __init__(self, benchmark, sampling, *, device, validation=False,
+                 modules="all", embedding_head=False):
         self.sampling = sampling
         self.device = torch.device(device)
         self.tokenizer = AutoTokenizer.from_pretrained(benchmark.model, cache_dir=MODEL_CACHE,
@@ -83,14 +83,10 @@ class LanguageProblem(TorchProblem):
             raise ValueError("Language pruning supports OPT and LLaMA models")
         if getattr(self.model.config, 'num_key_value_heads', self.model.config.num_attention_heads) != self.model.config.num_attention_heads:
             raise ValueError('Attention canonicalization needs one key/value head per query head')
-        self.snapshot_device = snapshot_device
         layers = decoder_layers(self.model)
         self.layers_count = min(benchmark.max_layers, len(layers))
         self.names = selected_names(layers[0], modules)
-        self.accounting_names = selected_names(layers[0], accounting_modules)
-        if not set(self.names) <= set(self.accounting_names):
-            raise ValueError("accounting_modules must include every pruned module")
-        self.total = parameter_count(self.model, self.layers_count, self.accounting_names)
+        self.total = parameter_count(self.model, self.layers_count, self.names)
         self.initial_nonzero = parameter_count(self.model, self.layers_count, self.names, nonzero=True)
         self.vocabulary = {}
         if embedding_head:
@@ -107,7 +103,7 @@ class LanguageProblem(TorchProblem):
                 for name, module in linear_layers(layer).items() if name in self.names}, **self.vocabulary}
 
     def module_group(self, name):
-        """Parent module for module curvature and streamed curvature estimation."""
+        """Parent module for module curvature."""
         if name in self.vocabulary:
             return -1 if self.vocabulary[name].embedding is not None else self.layers_count
         return int(name.removeprefix(layer_prefix(self.model, 0)[:-1]).split(".")[0])

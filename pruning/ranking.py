@@ -11,8 +11,8 @@ from pruning import constraints
 def kth(chunks, rank, *, chunk_size=8_000_000):
     """Smallest threshold whose count of finite values reaches `rank`.
 
-    `chunks()` yields score tensors and is called once per radix pass, so the scores can
-    live on disk; the histogram lives on the device of the first chunk. Float64 bits become order-preserving
+    `chunks()` yields score tensors once per radix pass. Temporary keys are chunked;
+    the histogram lives on the device of the first chunk. Float64 bits become order-preserving
     unsigned keys: positives flip the sign bit, negatives flip all."""
     prefix, sign, device = 0, -(1 << 63), None
     for shift in range(56, -1, -8):
@@ -248,11 +248,11 @@ def rank(candidates, quota, *, extended=False):
     return ranking.resolution
 
 
-def rank_weights(group, store, quota, device):
-    """Stream the weight-only threshold path without materializing a model-wide selection context."""
-    threshold = kth(lambda: (store.get(("cost", unit[0][0]), device) for unit in group), quota) if quota else -torch.inf
+def rank_weights(group, store, quota):
+    """Select weights by threshold without materializing a model-wide constraint snapshot."""
+    threshold = kth(lambda: (store[("cost", unit[0][0])] for unit in group), quota) if quota else -torch.inf
     for unit in group:
         name, = unit[0]
-        chosen = store.get(("cost", name), device) <= threshold
+        chosen = store[("cost", name)] <= threshold
         if chosen.any():
             yield unit, chosen

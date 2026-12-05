@@ -1,4 +1,4 @@
-"""Pinned authors' programs with native evaluation or shared validation of one target."""
+"""Pinned authors' programs with their native evaluation."""
 from __future__ import annotations
 
 import ast
@@ -18,16 +18,15 @@ from omegaconf import OmegaConf
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
 from pruning.baselines.specs import DATA_SOURCES, SPECS
-from pruning.models.language import decoder_layers, language_splits
+from pruning.models.language import decoder_layers
 from pruning.paths import BASELINE_CACHE, BASELINE_VENDOR, CHECKPOINTS, MODEL_CACHE, ROOT
 from pruning.runner import targets
 from pruning.evaluation import loss_change
 from pruning.results import Recorder
 
 COMPAT = ROOT / "pruning" / "compat" / "native"
-EVALUATE = Path(__file__).resolve().parent / "native_eval.py"
 NUMBER = r"([0-9.eE+-]+|nan|inf)"
-# The programs' own perplexity reports, kept as a cross-check on our evaluation of their outputs.
+# Patterns for the authors' native perplexity reports.
 REPORTED = {"sparsegpt": "Perplexity: " + NUMBER,
             "wanda": "wikitext perplexity " + NUMBER,
             "flap": "ppl on wikitext " + NUMBER, "slicegpt": "After rotating and slicing " + NUMBER,
@@ -53,34 +52,31 @@ def version_mismatches(program: str, versions):
             if versions.get(name) is None or not versions[name].startswith(expected)]
 
 
-def build_command(program, python, repo, model, target, seed, output, *, save_model=True) -> list[str]:
+def build_command(program, python, repo, model, target, seed, output) -> list[str]:
     spec = SPECS[program]
     script, nsamples = str(repo / spec["script"]), str(spec["nsamples"])
     if program == "sparsegpt":
         return [python, script, model, "c4", "--seed", str(seed), "--nsamples", nsamples,
-                "--sparsity", str(target), "--percdamp", "0.01", "--blocksize", "128"] + (
-                    ["--save", str(output)] if save_model else [])
+                "--sparsity", str(target), "--percdamp", "0.01", "--blocksize", "128"]
     if program == "wanda":
         return [python, script, "--model", model, "--seed", str(seed), "--nsamples", nsamples,
                 "--sparsity_ratio", str(target), "--sparsity_type", "unstructured", "--prune_method", "wanda",
-                "--cache_dir", str(MODEL_CACHE), "--save", str(output.parent / "metrics")] + (
-                    ["--save_model", str(output)] if save_model else [])
+                "--cache_dir", str(MODEL_CACHE), "--save", str(output.parent / "metrics")]
     if program == "slicegpt":
         return [python, script, "--model", model, "--cal-dataset", spec["dataset"], "--cal-nsamples", nsamples,
                 "--cal-max-seqlen", str(spec["seqlen"]), "--seed", str(seed), "--sparsity", str(target),
                 "--device", "cuda:0", "--cal-batch-size", "1", "--ppl-eval-batch-size", "1",
-                "--no-wandb"] + (["--save-dir", str(output)] if save_model else [])
+                "--no-wandb"]
     if program == "llm_pruner":
         layers = ["--block_mlp_layer_start", "4", "--block_mlp_layer_end", "30",
                   "--block_attention_layer_start", "4", "--block_attention_layer_end", "30"]
         return [python, script, "--base_model", model, "--pruning_ratio", str(target), "--device", "cpu",
                 "--eval_device", "cuda", "--block_wise", *layers, "--save_ckpt_log_name", str(output),
                 "--pruner_type", "taylor", "--taylor", "param_first", "--seed", str(seed),
-                "--num_examples", nsamples, "--max_seq_len", "128"] + (["--save_model"] if save_model else [])
+                "--num_examples", nsamples, "--max_seq_len", "128"]
     return [python, script, "--model", model, "--seed", str(seed), "--nsamples", nsamples,
             "--pruning_ratio", str(target), "--remove_heads", "-1", "--metrics", "WIFV", "--structure", "AL-AM",
-            "--prune_method", "flap", "--cache_dir", str(MODEL_CACHE), "--eval"] + (
-                ["--save_model", str(output)] if save_model else [])
+            "--prune_method", "flap", "--cache_dir", str(MODEL_CACHE), "--eval"]
 
 
 def prepare_native(cfg, program):
@@ -135,86 +131,6 @@ def run_and_tee(command, cwd, env, log_path):
             log.write(line)
             log.flush()
         return process.wait()
-
-
-class NativeProblem:
-    """The state is the latest scored output; restoring a state needs no model in this process."""
-
-    def __init__(self, cfg, run):
-        self.cfg, self.program = cfg, cfg.branch.options.program
-        spec = SPECS[self.program]
-        self.repo, self.python, self.env, metadata = prepare_native(cfg, self.program)
-        tokenizer = AutoTokenizer.from_pretrained(spec["model"], cache_dir=MODEL_CACHE,
-                                                  use_fast=cfg.benchmark.get("tokenizer_fast", False))
-        positions = AutoConfig.from_pretrained(spec["model"], cache_dir=MODEL_CACHE).max_position_embeddings
-        self.splits, self.split_info = language_splits(cfg.benchmark, cfg.sampling, tokenizer, positions, validation=cfg.validation)
-        self.work = run.path / "native"
-        self.work.mkdir(exist_ok=True)
-        torch.save({name: torch.cat(values) for name, values in self.splits.items() if values}, self.work / "tokens.pt")
-        self.metadata = {**metadata,
-                         "model_dtype": cfg.benchmark.dtype,
-                         "parameter_accounting": "nonzero decoder-layer coefficients, norms excluded",
-                         "calibration": {"dataset": spec["dataset"], "nsamples": spec["nsamples"], "seqlen": spec["seqlen"]}}
-        self.dense = self.state = self.evaluate("dense", None, None, self.work / "dense.json")
-        self.total = self.dense["pool_nonzero"]
-        self.extra = {}
-
-    def evaluate(self, kind, path, target, output, point=0):
-        command = [self.python, str(EVALUATE), "--kind", kind, "--model", SPECS[self.program]["model"],
-                   "--tokens", str(self.work / "tokens.pt"), "--cache", str(MODEL_CACHE),
-                   "--dtype", self.cfg.benchmark.dtype, "--output", str(output),
-                   "--batch-size", str(self.cfg.sampling.evaluation_batch_size)]
-        command += ["--path", str(path), "--target", str(target)] if path is not None else []
-        env = self.env.copy()
-        if self.cfg.protocol.save_model:
-            env.update(PRUNING_CHECKPOINT_DIR=str(self.work.parent / "checkpoints"),
-                       PRUNING_CHECKPOINT_POINT=str(point))
-        subprocess.run(command, cwd=self.repo, env=env, check=True)
-        state = json.loads(output.read_text())
-        state["losses"] = {name: torch.tensor(values, dtype=torch.float64) for name, values in state["losses"].items()}
-        return state
-
-    def snapshot(self):
-        return self.state
-
-    def restore(self, state):
-        self.state = state
-
-    def remaining(self):
-        return self.state["pool_nonzero"]
-
-    def outside_removed(self):
-        return ((self.dense["model_nonzero"] - self.dense["pool_nonzero"]) -
-                (self.state["model_nonzero"] - self.state["pool_nonzero"]))
-
-    def model_parameters(self):
-        return self.dense["model_parameters"]
-
-    def inference(self):
-        return self.state.get("inference", {"status": "disabled"})
-
-    def losses(self, split):
-        return self.state["losses"][split]
-
-    def split_metadata(self, split):
-        return dict(self.split_info[split])
-
-    def prepare(self, index):
-        return {}
-
-
-class NativeMethod:
-    def propose(self, problem, target, index, progress):
-        step = problem.work / f"step_{index + 1}"
-        output = step / "model"
-        command = build_command(problem.program, problem.python, problem.repo, SPECS[problem.program]["model"],
-                                target, problem.cfg.benchmark.seed, output)
-        if run_and_tee(command, problem.repo, problem.env, step / "stdout.log"):
-            raise RuntimeError(f"{problem.program} exited with an error at target {target}; see {step / 'stdout.log'}")
-        problem.state = problem.evaluate(problem.program, output, target, step / "scores.json", index + 1)
-        shutil.rmtree(output)
-        reported = re.findall(REPORTED[problem.program], (step / "stdout.log").read_text(encoding="utf-8"))
-        return {"native_reported_ppl": float(reported[-1])} if reported else {}
 
 
 def perplexities(program, text):
@@ -336,7 +252,7 @@ def run_paper(cfg, run):
             record["scheme"] = cfg.branch.options.scheme
         else:
             command = build_command(program, python, repo, spec["model"], cfg.schedule.target, seed,
-                                    directory / "model", save_model=False)
+                                    directory / "model")
             if "PRUNING_INFERENCE" in env:
                 from pruning.data import wikitext_test_tokens
                 tokenizer = AutoTokenizer.from_pretrained(spec["model"], cache_dir=MODEL_CACHE,

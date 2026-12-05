@@ -1,10 +1,8 @@
 """K-FAC estimation and block-diagonal metric operations."""
 from __future__ import annotations
 
-import functools
 import math
 import torch
-from torch.utils.checkpoint import checkpoint as recompute
 from torch.utils.data import DataLoader, TensorDataset
 from pruning.models.vocabulary import VocabularyView
 from pruning.curvature.vocabulary import VocabularyStatistics, VocabularyCurvature, damp
@@ -15,11 +13,9 @@ class StopForward(Exception):
 
 
 def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_tokens=None,
-                      a_batch_size=None, b_batch_size=None, checkpoint=()):
-    """Damped affine K-FAC blocks (A over inputs with a bias column, B over sampled output scores).
-
-    Decoder-layer checkpointing recomputes activations during backward without changing the factors."""
-    statistics, handles, batch_shape, phase, forwarding, seen = {}, [], None, None, False, set()
+                      a_batch_size=None, b_batch_size=None):
+    """Damped affine K-FAC blocks: A over inputs with bias, B over sampled output scores."""
+    statistics, handles, batch_shape, phase, seen = {}, [], None, None, set()
     # When B sees exactly the A inputs, the B forward also collects A and the separate A pass is skipped.
     shared = max_b_tokens is None and (b_inputs is None or (b_inputs.shape == inputs.shape and torch.equal(b_inputs, inputs)))
     b_inputs = inputs if b_inputs is None else b_inputs
@@ -44,7 +40,7 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
         for role, module in modules[name].roles():
             def capture_vocabulary(_module, args, output, key=name, use=role):
                 stats = vocabulary[key]
-                if phase == "a" or (shared and forwarding):
+                if phase == "a" or shared:
                     stats.input(use, args[0])
                 if phase == "a":
                     seen.add((key, use))
@@ -69,8 +65,7 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
             statistics[key][3] += len(gradient)
 
         def capture(_module, args, output, key=name, bias=module.bias is not None):
-            # Checkpoint recomputation reruns these hooks during backward, where `forwarding` is off.
-            if phase == "a" or (shared and forwarding):
+            if phase == "a" or shared:
                 values = args[0].detach().to(dtype)
                 if bias:
                     values = torch.cat((values, values.new_ones((*values.shape[:-1], 1))), -1)
@@ -100,8 +95,6 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
                 except StopForward:  # nothing after the last requested module is needed for A
                     pass
         phase = "b"
-        for layer in checkpoint:
-            layer.forward = functools.partial(recompute, layer.forward, use_reentrant=False)
         with torch.enable_grad():
             for (x,) in DataLoader(TensorDataset(b_inputs), batch_size=b_batch_size or settings.batch):
                 counts = [values[3] for values in statistics.values()] + [data[3] for stats in vocabulary.values()
@@ -110,30 +103,23 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
                     break
                 x = x.detach().requires_grad_(x.is_floating_point())
                 batch_shape = x.shape[:2]
-                forwarding = True
-                output = model(x, use_cache=False) if checkpoint else model(x)
-                forwarding = False
+                output = model(x)
                 logits = output.logits if hasattr(output, "logits") else output
                 logits = logits[:, :-1] if settings.causal else logits
                 likelihood = settings.likelihood
-                if likelihood == "auto":
-                    likelihood = "bernoulli" if logits[:1].numel() == 1 else "categorical"
-                if likelihood == "categorical":
+                if likelihood in {"auto", "categorical"}:
                     probability = logits.detach().float().softmax(-1)
                     labels = torch.multinomial(probability.reshape(-1, probability.shape[-1]), 1,
                                                generator=generator).view(*probability.shape[:-1], 1)
                     gradient = -probability
                     gradient.scatter_add_(-1, labels, torch.ones_like(labels, dtype=gradient.dtype))
-                elif likelihood == "bernoulli":
-                    probability = logits.detach().sigmoid()
-                    gradient = torch.bernoulli(probability, generator=generator) - probability
-                else:
+                elif likelihood == "gaussian":
                     gradient = torch.randn(logits.shape, device=logits.device, generator=generator) / math.sqrt(settings.variance)
+                else:
+                    raise ValueError(f"Unsupported likelihood: {likelihood}; classification uses categorical outputs")
                 if logits.requires_grad:
                     logits.backward(gradient)
     finally:
-        for layer in checkpoint:
-            vars(layer).pop("forward", None)
         for handle in handles:
             handle.remove()
         for parameter, flag in zip(parameters, required):
@@ -193,6 +179,6 @@ class KFAC:
 
 
 def load_metric(store, names, *, device, live=None):
-    factors = {name: tuple(factor.to(device) for factor in store.get(name, device)) for name in names}
+    factors = {name: tuple(factor.to(device) for factor in store[name]) for name in names}
     return KFAC(factors, inverses=True,
                 live=None if live is None else {name: live[name].to(device) for name in names})
