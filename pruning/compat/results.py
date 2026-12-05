@@ -6,7 +6,7 @@ import math
 import re
 import warnings
 from pathlib import Path
-from forge import ExperimentStore, artifacts
+from forge import ExperimentStore, Selection, artifacts
 from omegaconf import OmegaConf
 from pruning.compat.configuration import plot_config, compatible, comparable
 
@@ -23,6 +23,14 @@ def result_payload(result):
 
 def load_result(run):
     result = json.loads((run.path / "result.json").read_text())
+    profiles = artifacts([Selection(run.experiment, [run])], 'profiles/*.json')
+    if profiles:
+        profile = json.loads(max(profiles[0][1], key=lambda path: path.stat().st_mtime_ns).read_text())
+        for row in result.get('curve', ()):
+            if row.get('model_artifact') in profile['points']:
+                row['inference'] = profile['points'][row['model_artifact']]
+        if 'bare_inference' in profile:
+            result['bare_inference'] = profile['bare_inference']
     if result.get("result_schema", 0) >= 9:
         result["status"] = {"done": "complete"}.get(run.status, run.status)
         if "stop_index" in result:
@@ -138,6 +146,7 @@ def load_runs(store: Path, setting: str, *, include_running=False, generation=No
                 if dense is not None and dense.get("status") != "ok":
                     dense = None
                 for row in result["curve"]:
+                    row = {**row, '_run_path': str(run.path)}
                     if native_language:
                         row = {**row, "_native_language": True}
                     if dense is not None:

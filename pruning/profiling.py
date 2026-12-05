@@ -7,6 +7,8 @@ import math
 from pathlib import Path
 import tempfile
 import traceback
+import copy
+from contextlib import contextmanager
 
 import torch
 
@@ -21,6 +23,40 @@ IMPLEMENTATION = ":".join((CANONICALIZATION_IMPLEMENTATION, COMPACTION_IMPLEMENT
 
 def logits(output):
     return output.logits if hasattr(output, "logits") else output
+
+
+@contextmanager
+def ieee_matmul():
+    matmul, cudnn = torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32
+    try:
+        torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
+        yield
+    finally:
+        torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = matmul, cudnn
+
+
+def compare_outputs(actual, reference, rtol, atol):
+    return {'passed': torch.allclose(actual, reference, rtol=rtol, atol=atol),
+            'max_absolute_error': float((actual - reference).abs().max()), 'rtol': rtol, 'atol': atol}
+
+
+def verify_float64(source, compiled, args, kwargs, device):
+    """Recheck the realized weights at higher precision to separate roundoff from an incorrect rewrite."""
+    dtype = next(source.parameters()).dtype
+    compiled.cpu()
+    try:
+        precise_args = tuple(value.double() if value.is_floating_point() else value for value in args)
+        precise_kwargs = {key: value.double() if torch.is_tensor(value) and value.is_floating_point() else value
+                          for key, value in kwargs.items()}
+        source.to(device=device, dtype=torch.float64)
+        reference = logits(source(*precise_args, **precise_kwargs)).detach().cpu()
+        source.cpu()
+        compiled.to(device=device, dtype=torch.float64)
+        actual = logits(compiled(*precise_args, **precise_kwargs)).detach().cpu()
+        return compare_outputs(actual, reference, rtol=1e-7, atol=1e-9)
+    finally:
+        source.to(device='cpu', dtype=dtype)
+        compiled.to(device=device, dtype=dtype)
 
 
 def _ancestor(event, names):
@@ -141,39 +177,60 @@ def measure_model(model, args, kwargs, device, compaction, settings):
     rtol = settings.get("rtol") if settings.get("rtol") is not None else tolerances[0]
     atol = settings.get("atol") if settings.get("atol") is not None else tolerances[1]
     result = {"status": "error", "backend": compaction["backend"], "implementation": IMPLEMENTATION,
+              'compaction_policy': dict(compaction),
               "torch_version": torch.__version__, "workload": {
         "device": str(device), "dtype": settings["dtype"], "input_shapes": [list(value.shape) for value in args],
+        'device_name': torch.cuda.get_device_name(device) if device.type == 'cuda' else 'cpu',
+        'matmul_precision': 'ieee',
         "use_cache": kwargs.get("use_cache", False), "batch_size": len(args[0])}}
     try:
         args = tuple(value.to(device, copy=True) for value in args)
         kwargs = {key: value.to(device) if torch.is_tensor(value) else value for key, value in kwargs.items()}
         args = tuple(value.to(dtype) if value.is_floating_point() else value for value in args)
-        with inference_copy(model, device) as copy:
+        with inference_copy(model, device) as source, ieee_matmul():
             try:
-                copy.to(device=device, dtype=dtype)
-                reference = logits(copy(*args, **kwargs)).detach().cpu()
-                copy.cpu()
-                if compaction.get("structural", True):
-                    canonicalize_model(copy)
-                compiled, representation = compact(copy, compaction, device)
-                try:
-                    compiled.to(device=device)
-                    for _ in range(settings.get("warmup", 1)):
-                        warm = compiled(*args, **kwargs)
-                        del warm
-                    output, measurements = profile(compiled, args, kwargs, device)
-                    actual = output.detach().cpu()
-                    del output
-                    error = float((actual - reference).abs().max())
-                    verified = torch.allclose(actual, reference, rtol=rtol, atol=atol)
-                    result.update({**representation, **measurements, "output_dtype": str(actual.dtype),
-                                   "attention_backend": getattr(getattr(copy, "config", None), "_attn_implementation", None),
-                                   "verification": {"passed": verified, "max_absolute_error": error, "rtol": rtol, "atol": atol}})
-                    if not verified:
-                        raise ValueError(f"Compacted output differs from the pruned model: max absolute error {error:g}")
-                    result["status"] = "ok"
-                finally:
-                    compiled.cpu()
+                source.to(device=device, dtype=dtype)
+                reference = logits(source(*args, **kwargs)).detach().cpu()
+                source.cpu()
+                attempts = [dict(compaction)]
+                if compaction.get('structural', True):
+                    attempts.append({**compaction, 'structural': False})
+                attempts.append(None)
+                result['representation_attempts'] = []
+                for policy in attempts:
+                    compiled = copy.deepcopy(source)
+                    if policy is not None:
+                        if policy.get('structural', True):
+                            canonicalize_model(compiled)
+                        compiled, representation = compact(compiled, policy, device)
+                    else:
+                        representation = {'backend': 'dense', 'structural': False, 'uncompacted': True}
+                    try:
+                        compiled.to(device=device)
+                        actual = logits(compiled(*args, **kwargs)).detach().cpu()
+                        verification = compare_outputs(actual, reference, rtol, atol)
+                        del actual
+                        if not verification['passed'] and dtype == torch.float32:
+                            precise = verify_float64(source, compiled, args, kwargs, device)
+                            verification = {'passed': precise['passed'], 'execution_dtype': settings['dtype'],
+                                            'execution': verification, 'float64': precise}
+                        result['representation_attempts'].append({**representation, 'verification': verification})
+                        if not verification['passed']:
+                            continue
+                        for _ in range(settings.get('warmup', 1)):
+                            warm = compiled(*args, **kwargs)
+                            del warm
+                        output, measurements = profile(compiled, args, kwargs, device)
+                        del output
+                        result.update({**representation, **measurements, 'status': 'ok', 'output_dtype': str(dtype),
+                                       'attention_backend': getattr(getattr(source, 'config', None), '_attn_implementation', None),
+                                       'verification': verification, 'compaction_fallback': len(result['representation_attempts']) > 1})
+                        break
+                    finally:
+                        compiled.cpu()
+                        del compiled
+                if result['status'] != 'ok':
+                    raise ValueError('No inference representation passed output verification')
             except (RuntimeError, ValueError, NotImplementedError) as error:
                 result.update(status="error", error=str(error))
                 # Release failed forward's intermediates before restoring the pruning model to its device.

@@ -65,8 +65,10 @@ def plot(runs, output: Path, title: str, metric="removed"):
     resource = "peak_memory_bytes" if metric == "memory" else "matrix_flops"
 
     def resource_signature(inference):
-        keys = ("workload", "torch_version", "implementation", "backend", "structural", "attention_backend")
+        keys = ("workload", "torch_version", "implementation", "attention_backend")
         values = {key: inference.get(key) for key in keys}
+        values['compaction_policy'] = inference.get('compaction_policy',
+                                                   {key: inference.get(key) for key in ('backend', 'structural')})
         if metric == "memory":
             values["memory_basis"] = memory_basis(inference)
         return json.dumps(values, sort_keys=True)
@@ -106,8 +108,7 @@ def plot(runs, output: Path, title: str, metric="removed"):
             rows = [row for row in rows if memory_basis(row["inference"]) != "cuda_storage"]
         if metric != "removed" and rows:
             reference = rows[-1]["inference"]
-            rows = [row for row in rows if row["inference"]["workload"] == reference["workload"] and
-                    (metric != "memory" or memory_basis(row["inference"]) == memory_basis(reference))]
+            rows = [row for row in rows if resource_signature(row['inference']) == resource_signature(reference)]
         good = [row for row in rows if row.get("accepted", True)]
         rejected = next((row for row in rows if row.get("accepted") is False), None)
         if result.get("selection", {}).get("enabled"):
@@ -130,6 +131,7 @@ def plot(runs, output: Path, title: str, metric="removed"):
     top = max(6.5, 130 * max(margins) if margins else 1.1 * max(accepted_damage))
     bottom = 1.5 * min(0., min(accepted_damage)) - .2
     seen = set()
+    fallback_shown = False
     for name, result, good, rejected in series:
         x = [coordinate(row, result) for row in good]
         damage = [row["heldout_damage_percent"] for row in good]
@@ -137,6 +139,8 @@ def plot(runs, output: Path, title: str, metric="removed"):
         signature = tuple((round(a, 2), round(b, 2)) for a, b in zip(x, damage))
         style = "--" if signature in seen else "-"
         seen.add(signature)
+        fallback = [metric != 'removed' and row.get('inference', {}).get('compaction_fallback', False)
+                    for row in good]
         pruned = [index for index, row in enumerate(good) if row["removed_percent"] > 0]
         if metric != "removed" and 0 < len(pruned) <= 3:
             for index in pruned:
@@ -145,12 +149,22 @@ def plot(runs, output: Path, title: str, metric="removed"):
                               textcoords="offset points", xytext=(6, 6), fontsize=8, color=colors[name])
         if len(pruned) == 1:
             value = damage[pruned[0]]
-            axis.scatter([x[pruned[0]]], [min(value, top)], s=70, clip_on=False, zorder=5, marker="D", color=colors[name], label=name)
+            failed = fallback[pruned[0]]
+            fallback_shown |= failed
+            axis.scatter([x[pruned[0]]], [min(value, top)], s=70, clip_on=False, zorder=5, marker="D",
+                         facecolors='none' if failed else colors[name], edgecolors=colors[name], label=name)
             if value > top:
                 axis.annotate(f"{value:.1f}%", (x[pruned[0]], top), textcoords="offset points", xytext=(6, -4),
                               fontsize=8, color=colors[name], annotation_clip=False)
             continue
-        axis.plot(x, damage, marker="s" if "multi-step" in name else "o", markersize=3.5, linewidth=2, linestyle=style, color=colors[name], label=name)
+        axis.plot(x, [float('nan') if failed else value for value, failed in zip(damage, fallback)],
+                  marker="s" if "multi-step" in name else "o", markersize=3.5, linewidth=2,
+                  linestyle=style, color=colors[name], label=name)
+        if any(fallback):
+            fallback_shown = True
+            axis.scatter([value for value, failed in zip(x, fallback) if failed],
+                         [value for value, failed in zip(damage, fallback) if failed],
+                         marker='D', facecolors='none', edgecolors=colors[name], s=40, zorder=5)
         if rejected is not None:
             value = rejected["heldout_damage_percent"]
             axis.scatter(coordinate(rejected, result), min(value, top), marker="x" if value <= top else "^", s=70,
@@ -190,6 +204,9 @@ def plot(runs, output: Path, title: str, metric="removed"):
                            frameon=False, handlelength=1.6, columnspacing=1.8)
     for text in legend.get_texts()[::depth + 1]:
         text.set_fontweight("bold")
+    if fallback_shown:
+        axis.legend([plt.Line2D([], [], marker='D', markerfacecolor='none', color='#555555', linestyle='none')],
+                    ['Fallback representation'], loc='lower right', fontsize=8)
     figure.suptitle(title, fontsize=14, fontweight="bold")
     figure.tight_layout(rect=(0, 0, 1, .94 - .034 * (depth + 1)))
     output.parent.mkdir(parents=True, exist_ok=True)

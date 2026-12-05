@@ -118,12 +118,13 @@ class CSRWeight(nn.Module):
 
 
 class CSRLinear(nn.Module):
-    def __init__(self, linear, storage=None):
+    def __init__(self, linear, storage=None, *, direct_output=True):
         super().__init__()
         self.storage = storage if storage is not None else CSRWeight(linear.weight)
         self.register_buffer("bias", linear.bias.detach() if linear.bias is not None else None)
         self.in_features, self.out_features = linear.in_features, linear.out_features
         self.nnz = self.weight._nnz()
+        self.direct_output = direct_output
 
     @property
     def weight(self):
@@ -135,8 +136,14 @@ class CSRLinear(nn.Module):
             output = inputs.new_zeros(shape)
         else:
             flat = inputs.reshape(math.prod(inputs.shape[:-1]), self.in_features)
-            # Match dense Linear's layout so downstream fused attention kernels remain eligible.
-            output = torch.sparse.mm(self.weight, flat.t()).t().contiguous().reshape(shape)
+            if self.direct_output:
+                output = inputs.new_empty((len(flat), self.out_features))
+                # Write through a transposed view: materializing then transposing duplicates full vocabulary logits.
+                target = output.t()
+                torch.addmm(target, self.weight, flat.t(), beta=0, out=target)
+                output = output.reshape(shape)
+            else:
+                output = torch.sparse.mm(self.weight, flat.t()).t().contiguous().reshape(shape)
         return output if self.bias is None else output + self.bias
 
     def inference_flops(self, inputs):
@@ -178,7 +185,7 @@ def csr(model, device):
         for parameter in module.parameters(recurse=False):
             owners.setdefault(id(parameter), []).append(module)
     uses = Counter(id(child) for module in model.modules() for child in module._modules.values() if child is not None)
-    supported, converted, fallback, storage = {}, 0, {}, {}
+    supported, direct, converted, fallback, storage = {}, {}, 0, {}, {}
 
     def convert(module):
         nonlocal converted
@@ -194,11 +201,16 @@ def csr(model, device):
             dtype = module.weight.dtype
             if dtype not in supported:
                 try:
-                    sample = torch.sparse_csr_tensor(torch.tensor([0, 1], device=device, dtype=torch.int32),
-                                                     torch.tensor([0], device=device, dtype=torch.int32),
-                                                     torch.ones(1, device=device, dtype=dtype), size=(1, 1))
-                    torch.sparse.mm(sample, torch.ones((1, 1), device=device, dtype=dtype))
+                    sample = torch.eye(2, device=device, dtype=dtype).to_sparse_csr()
+                    values = torch.ones((2, 2), device=device, dtype=dtype)
+                    torch.sparse.mm(sample, values)
                     supported[dtype] = True
+                    try:
+                        target = torch.empty_like(values).t()
+                        torch.addmm(target, sample, values, beta=0, out=target)
+                        direct[dtype] = True
+                    except (RuntimeError, NotImplementedError):
+                        direct[dtype] = False
                 except (RuntimeError, NotImplementedError) as error:
                     supported[dtype] = False
                     fallback[str(dtype)] = str(error).splitlines()[0]
@@ -209,13 +221,15 @@ def csr(model, device):
                     storage[key] = sparse if model_bytes(sparse) < storage_bytes([module.weight]) else None
                 if storage[key] is not None:
                     converted += 1
-                    return (CSRLinear(module, storage[key]) if type(module) is nn.Linear else
+                    return (CSRLinear(module, storage[key], direct_output=direct[dtype]) if type(module) is nn.Linear else
                             CSREmbedding(module, storage[key]))
         for name, child in list(module.named_children()):
             module.add_module(name, convert(child))
         return module
 
-    return convert(model), {"csr_layers": converted, "dense_fallback": fallback}
+    result = convert(model)
+    return result, {"csr_layers": converted, "dense_fallback": fallback,
+                    'csr_output_layout': {str(dtype): 'direct' if value else 'transposed-copy' for dtype, value in direct.items()}}
 
 
 # A backend accepts a CPU model and its explicit inference device and returns (model, representation metadata).

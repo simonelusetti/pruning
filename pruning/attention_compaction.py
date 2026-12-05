@@ -79,10 +79,12 @@ class HeadGroup(nn.Module):
             # Preserve the original head scaling after deleting score coordinates.
             query = query * scaling
             if hasattr(F, "scaled_dot_product_attention"):
-                # Equal temporary widths keep fused SDPA eligible; stored projections stay compact.
-                width = max(self.q_width, self.v_width)
+                # Fused kernels need aligned head strides; stored projections stay compact.
+                width = ((max(self.q_width, self.v_width) + 7) // 8) * 8
                 query, key = (F.pad(tensor, (0, width - self.q_width)) for tensor in (query, key))
                 value = F.pad(value, (0, width - self.v_width))
+                # contiguous() leaves singleton-head strides of one, which fused kernels reject.
+                query, key, value = (tensor.view(batch, self.heads, length, width) for tensor in (query, key, value))
                 output = F.scaled_dot_product_attention(query, key, value, attn_mask=mask,
                                                        is_causal=mask is None, scale=1.)[..., :self.v_width]
             else:
@@ -91,7 +93,7 @@ class HeadGroup(nn.Module):
             scores = hidden.new_zeros((batch, self.heads, 1, length))
             if self.kind == "constant_query":
                 scores = self.k_proj(hidden).transpose(1, 2).unsqueeze(2) * scaling
-            output = self.aggregate(scores.expand(-1, -1, length, -1), value, mask)
+            output = self.aggregate(scores.expand(-1, -1, length, -1).clone(), value, mask)
         if head_mask is not None:
             output = output * head_mask[self.head_indices][None, :, None, None]
         return output.transpose(1, 2).reshape(batch, length, -1)
@@ -101,12 +103,13 @@ class HeadGroup(nn.Module):
         if mask is None:
             length = scores.shape[-1]
             forbidden = torch.ones((length, length), device=scores.device, dtype=torch.bool).triu(1)
-            scores = scores.masked_fill(forbidden, -torch.inf)
+            scores.masked_fill_(forbidden, -torch.inf)
         elif mask.dtype == torch.bool:
-            scores = scores.masked_fill(~mask, -torch.inf)
+            scores.masked_fill_(~mask, -torch.inf)
         else:
-            scores = scores + mask
-        weights = scores.float().softmax(-1).nan_to_num(0.).to(value.dtype)
+            scores.add_(mask)
+        stable_scores = scores.float() if scores.dtype in (torch.float16, torch.bfloat16) else scores
+        weights = stable_scores.softmax(-1).nan_to_num_(0.).to(value.dtype)
         return weights @ value
 
 

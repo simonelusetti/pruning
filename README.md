@@ -140,6 +140,8 @@ There are three charts per model/evaluation setting:
 
 All show held-out loss increase on Y, with a dotted +5% line. Resource savings are `100 × (1 − compacted / untouched)`: 0% is the original model, positive values are savings, and negative values mean overhead. Additional baseline projections and duplicated weights count toward memory. Operations measure matrix FLOPs, **not wall-clock latency**; peak memory is measured inference tensor memory, not process RSS or total GPU occupancy. Failed measurements remain recorded and are omitted from resource curves.
 
+Output equivalence is checked before profiling, with TF32 disabled consistently across runtimes. If an FP32 comparison fails, the same realized weights are rechecked in FP64 at stricter tolerances (`rtol=1e-7`, `atol=1e-9`) to distinguish roundoff from an incorrect rewrite. Both comparisons are recorded; profiling still uses the requested dtype. Failed representations fall back to fixed-shape sparse storage, then an uncompacted dense copy. Resource plots show fallback points as hollow diamonds and break the curve at them. CSR kernels write into the final output layout when the runtime supports it, avoiding a second full vocabulary-logit tensor.
+
 ```bash
 forge metrics benchmark.name=berman
 python -m pruning.plot_results
@@ -150,6 +152,8 @@ python -m pruning.sweeps inventory
 Default figures live in `outputs/plots/old/` and `outputs/plots/new/`. They separate the historical 1/16-substep grid from the newer 1/8-substep grid using saved configuration and bookkeeping metadata. Both include the same saved baselines. Only varying settings appear in each method's legend; individual-parameter curves use cool colors, structural curves warm colors, and baselines black/gray. Plotting never launches missing experiments.
 
 Sweep inventory is read-only. Execution modes (`all`, `cpu`, `gpu`) start fresh runs unless `--reuse` is explicit. A reusable result needs the requested targets and saved models, not merely a completed status. The [current handoff state](handoff/STATE.md) records which queue and algorithm generation were active when these documents were prepared.
+
+To remeasure an existing language-model plot from bare checkpoints, use `python -m pruning.reprofile opt-125m_wikitext2_2048 --generation new --device cuda:0`. This performs inference only, including baselines in their pinned environments, then redraws both plot generations. Versioned `profiles/*.json` artifacts supplement each source run; raw results, losses, configurations and checkpoints stay unchanged. Plot readers use the latest profile and require matching measurement policies within a resource curve.
 
 ## Continuing the project
 
