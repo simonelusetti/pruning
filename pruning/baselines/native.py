@@ -18,9 +18,9 @@ from omegaconf import OmegaConf
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
 from pruning.baselines.specs import DATA_SOURCES, SPECS
-from pruning.models.opt import decoder_layers, language_splits
+from pruning.models.language import decoder_layers, language_splits
 from pruning.paths import BASELINE_CACHE, BASELINE_VENDOR, CHECKPOINTS, MODEL_CACHE, ROOT
-from pruning.engine import targets
+from pruning.runner import targets
 from pruning.evaluation import loss_change
 from pruning.results import Recorder
 
@@ -32,11 +32,6 @@ REPORTED = {"sparsegpt": "Perplexity: " + NUMBER,
             "wanda": "wikitext perplexity " + NUMBER,
             "flap": "ppl on wikitext " + NUMBER, "slicegpt": "After rotating and slicing " + NUMBER,
             "llm_pruner": r"PPL after pruning: \{'wikitext2': " + NUMBER}
-
-
-def git_head(repo: Path) -> str:
-    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
-                          check=True, text=True, capture_output=True).stdout.strip()
 
 
 def package_versions(python: str):
@@ -98,7 +93,8 @@ def prepare_native(cfg, program):
         if not str(cfg.runtime.device).startswith("cuda"):
             raise ValueError("native language programs require runtime.device=cuda:N")
     repo = BASELINE_VENDOR / program
-    head = git_head(repo)
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                          check=True, text=True, capture_output=True).stdout.strip()
     if head != spec["commit"]:
         raise RuntimeError(f"{program} source is {head}, expected {spec['commit']}; run bootstrap.py")
     python = str(ROOT / (cfg.runtime.python or spec["python"]))
@@ -151,7 +147,7 @@ class NativeProblem:
         tokenizer = AutoTokenizer.from_pretrained(spec["model"], cache_dir=MODEL_CACHE,
                                                   use_fast=cfg.benchmark.get("tokenizer_fast", False))
         positions = AutoConfig.from_pretrained(spec["model"], cache_dir=MODEL_CACHE).max_position_embeddings
-        self.splits, self.split_info = language_splits(cfg, tokenizer, positions)
+        self.splits, self.split_info = language_splits(cfg.benchmark, cfg.sampling, tokenizer, positions, validation=cfg.validation)
         self.work = run.path / "native"
         self.work.mkdir(exist_ok=True)
         torch.save({name: torch.cat(values) for name, values in self.splits.items() if values}, self.work / "tokens.pt")
@@ -266,7 +262,7 @@ def berman_command(cfg, repo, python, output):
     OmegaConf.save(config, config_path)
     from pruning.models.mnist import test_splits
     indices = output.parent / "reporting_indices.json"
-    indices.write_text(json.dumps(test_splits(cfg, 10_000)["reporting"].tolist()))
+    indices.write_text(json.dumps(test_splits(cfg.benchmark, 10_000)["reporting"].tolist()))
     command = [python, str(ROOT / "pruning/baselines/berman_loss.py"), str(config_path), str(indices),
                str(output.parent / "reporting_losses.json")]
     return command, hashlib.sha256(checkpoint.read_bytes()).hexdigest()

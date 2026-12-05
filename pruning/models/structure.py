@@ -11,10 +11,6 @@ from torch.fx import symbolic_trace
 ACTIVATIONS = (nn.ReLU, nn.Sigmoid, nn.Tanh, nn.GELU, nn.SiLU, nn.LeakyReLU, nn.Identity)
 
 
-def parameter_name(module, suffix):
-    return f"{module}.{suffix}" if module else suffix
-
-
 def independent_linears(model):
     """Sharing guard for transformations that require exclusive use of each linear module."""
     owners = Counter(id(parameter) for module in model.modules() for parameter in module.parameters(recurse=False))

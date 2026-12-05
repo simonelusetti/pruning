@@ -4,7 +4,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import torch
-from pruning.compat.pytorch import load_checkpoint
 
 
 def save_model(model, directory, point, *, metadata=None, structure=None):

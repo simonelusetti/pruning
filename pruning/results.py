@@ -28,7 +28,7 @@ class Recorder:
         temporary.replace(path)
 
     @contextmanager
-    def step(self, index, target, *, rollback=lambda: None):
+    def step(self, index, target):
         self.active = {"step": index + 1, "target_sparsity": target, "status": "running"}
         self.result["steps"].append(self.active)
         self.write()
@@ -36,7 +36,6 @@ class Recorder:
         try:
             yield self.active
         except Exception as error:
-            rollback()
             self.active.update(status="failed", error=str(error))
             raise
         finally:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import torch
-from pruning.nnprune.structures import Assignment, FixedCondition, CanonicalRewrite, Bilinear, QueryBias
+from pruning.candidates.structures import Assignment, FixedCondition, Rewrite, Bilinear, QueryBias
 
 
 def _basis(value):
@@ -28,7 +28,7 @@ def attention_rewrites(parameters, group):
         effect = (QueryBias(names, index.cpu()) if kind == 'query_bias' else
                   Bilinear(names, index.cpu(), 'value' if kind.startswith('value') else 'score',
                            empty if left is None else left.cpu(), empty if right is None else right.cpu()))
-        return CanonicalRewrite(kind, (FixedCondition(tuple(assignments)),), effect)
+        return Rewrite(kind, FixedCondition(tuple(assignments)), effect)
 
     for index in rows:
         value, output = parameters[v][index], parameters[o][:, index]

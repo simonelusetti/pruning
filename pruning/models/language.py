@@ -8,7 +8,7 @@ from pruning.evaluation import language_losses
 from pruning.models.base import TorchProblem
 from pruning.paths import MODEL_CACHE
 from pruning.data import calibration_tokens, selection_sequences, wikitext_test_tokens, official_test_tokens
-from pruning.nnprune.vocabulary import vocabulary_modules
+from pruning.models.vocabulary import vocabulary_modules
 
 
 def linear_layers(module: nn.Module) -> dict[str, nn.Linear]:
@@ -42,25 +42,24 @@ def parameter_count(model, layers_count, names, *, nonzero=False):
                for parameter in (module.weight, module.bias) if parameter is not None)
 
 
-def language_splits(cfg, tokenizer, max_positions):
+def language_splits(benchmark, sampling, tokenizer, max_positions, *, validation):
     """Selection, validation, and reporting token windows shared by every method on a language benchmark."""
-    sampling = cfg.sampling
     for context in (sampling.context, sampling.b_context, sampling.selection_context, sampling.heldout_context):
         if not 2 <= context <= max_positions:
             raise ValueError("context length is outside the model's position limits")
-    if sampling.heldout_sequences < 2 or (cfg.validation and sampling.selection_sequences < 2):
+    if sampling.heldout_sequences < 2 or (validation and sampling.selection_sequences < 2):
         raise ValueError("evaluation and enabled selection checks require at least two sequences")
     splits, metadata = {}, {}
-    selection_data = cfg.benchmark.get("selection_dataset", sampling.dataset)
+    selection_data = benchmark.get("selection_dataset", sampling.dataset)
     for name, count, context, seed, dataset, offset in (
-            ("validation", sampling.selection_sequences if cfg.validation else 0,
+            ("validation", sampling.selection_sequences if validation else 0,
              sampling.selection_context, sampling.selection_seed, selection_data,
-             cfg.benchmark.get("selection_offset", 0)),
+             benchmark.get("selection_offset", 0)),
             ("reporting", sampling.heldout_sequences, sampling.heldout_context,
-             sampling.heldout_seed, cfg.benchmark.get("reporting_dataset", sampling.dataset), 0)):
+             sampling.heldout_seed, benchmark.get("reporting_dataset", sampling.dataset), 0)):
         if count and dataset.endswith("_test"):
             corpus = dataset.removesuffix("_test")
-            ids = (wikitext_test_tokens(tokenizer, cfg.benchmark.get("evaluation_tokens", 32768))
+            ids = (wikitext_test_tokens(tokenizer, benchmark.get("evaluation_tokens", 32768))
                    if corpus == "wikitext2" else official_test_tokens(tokenizer, corpus, context))
             count = ids.shape[1] // context
             splits[name] = list(ids[:, :count * context].reshape(count, context).unsqueeze(1))
@@ -70,40 +69,37 @@ def language_splits(cfg, tokenizer, max_positions):
     return splits, metadata
 
 
-class OptProblem(TorchProblem):
-    def __init__(self, cfg, options):
-        self.cfg, self.sampling = cfg, cfg.sampling
-        self.device = torch.device(cfg.runtime.device)
-        self.tokenizer = AutoTokenizer.from_pretrained(cfg.benchmark.model, cache_dir=MODEL_CACHE,
-                                                       use_fast=cfg.benchmark.get("tokenizer_fast", False))
+class LanguageProblem(TorchProblem):
+    def __init__(self, benchmark, sampling, *, device, snapshot_device=None, validation=False,
+                 modules="all", accounting_modules="all", embedding_head=False):
+        self.sampling = sampling
+        self.device = torch.device(device)
+        self.tokenizer = AutoTokenizer.from_pretrained(benchmark.model, cache_dir=MODEL_CACHE,
+                                                       use_fast=benchmark.get("tokenizer_fast", False))
         super().__init__(AutoModelForCausalLM.from_pretrained(
-            cfg.benchmark.model, cache_dir=MODEL_CACHE, dtype=cfg.benchmark.dtype).to(self.device).eval())
+            benchmark.model, cache_dir=MODEL_CACHE, dtype=benchmark.dtype).to(self.device).eval())
         self.model.config.use_cache = False
         if self.model.config.model_type not in {"opt", "llama"}:
             raise ValueError("Language pruning supports OPT and LLaMA models")
         if getattr(self.model.config, 'num_key_value_heads', self.model.config.num_attention_heads) != self.model.config.num_attention_heads:
             raise ValueError('Attention canonicalization needs one key/value head per query head')
-        self.snapshot_device = cfg.runtime.get("snapshot_device")
+        self.snapshot_device = snapshot_device
         layers = decoder_layers(self.model)
-        self.layers_count = min(cfg.benchmark.max_layers, len(layers))
-        self.names = selected_names(layers[0], options.get("modules", "all"))
-        self.accounting_names = selected_names(layers[0],
-                                              options.get("accounting_modules", options.get("modules", "all")))
+        self.layers_count = min(benchmark.max_layers, len(layers))
+        self.names = selected_names(layers[0], modules)
+        self.accounting_names = selected_names(layers[0], accounting_modules)
         if not set(self.names) <= set(self.accounting_names):
             raise ValueError("accounting_modules must include every pruned module")
         self.total = parameter_count(self.model, self.layers_count, self.accounting_names)
         self.initial_nonzero = parameter_count(self.model, self.layers_count, self.names, nonzero=True)
         self.vocabulary = {}
-        if cfg.branch.embedding_head:
-            if cfg.branch.candidates == "structure" and not any(
-                    key in cfg.get('sharing', {}) for key in ('parameter', 'row', 'column', 'matrix')):
-                raise ValueError("embedding_head needs scalar candidates or parameter/row/column/matrix sharing; otherwise disable it")
+        if embedding_head:
             self.vocabulary = vocabulary_modules(self.model)
             self.total += sum(module.weight.numel() for module in self.vocabulary.values())
             self.initial_nonzero += sum(int(torch.count_nonzero(module.weight)) for module in self.vocabulary.values())
-        self.splits, self.metadata = language_splits(cfg, self.tokenizer, self.model.config.max_position_embeddings)
+        self.splits, self.metadata = language_splits(
+            benchmark, sampling, self.tokenizer, self.model.config.max_position_embeddings, validation=validation)
         self.calibration = self.b_sequences = None
-        self.draws = self.estimates = 0
 
     def affine_modules(self):
         return {**{f"{layer_prefix(self.model, index)}.{name}": module
@@ -117,12 +113,6 @@ class OptProblem(TorchProblem):
         return int(name.removeprefix(layer_prefix(self.model, 0)[:-1]).split(".")[0])
 
     def fisher_data(self, count, seed):
-        """Calibration for one curvature estimate: the whole sample, redrawn per estimate with sampling.refresh=estimate
-        (the first estimate keeps the first draw). `count` and `seed` belong to supervised problems."""
-        if self.sampling.refresh == "estimate":
-            if self.estimates:
-                self.draw(self.draws)
-            self.estimates += 1
         return torch.cat(self.calibration).to(self.device), None
 
     def remaining(self):
@@ -145,7 +135,7 @@ class OptProblem(TorchProblem):
         return dict(self.metadata[split])
 
     def prepare(self, index):
-        """The first calibration draw; later draws belong to curvature estimates (see `fisher_data`)."""
+        """Load initial calibration data on first use."""
         return self.draw(0) if self.calibration is None else {}
 
     def draw(self, index):
@@ -155,5 +145,4 @@ class OptProblem(TorchProblem):
         pool = calibration_tokens(self.tokenizer, sampling.dataset, count, context, sampling.seed + index)
         self.calibration = [value[:, :sampling.context] for value in pool[:sampling.calibration_sequences]]
         self.b_sequences = [value[:, :sampling.b_context] for value in pool[:sampling.b_sequences]]
-        self.draws = index + 1
         return {"calibration_seed": sampling.seed + index, "calibration_sampling_seconds": time.perf_counter() - started}

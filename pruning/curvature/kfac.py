@@ -1,3 +1,4 @@
+"""K-FAC estimation and block-diagonal metric operations."""
 from __future__ import annotations
 
 import functools
@@ -5,7 +6,8 @@ import math
 import torch
 from torch.utils.checkpoint import checkpoint as recompute
 from torch.utils.data import DataLoader, TensorDataset
-from pruning.nnprune.vocabulary import VocabularyModule, VocabularyStatistics, VocabularyCurvature, damp
+from pruning.models.vocabulary import VocabularyView
+from pruning.curvature.vocabulary import VocabularyStatistics, VocabularyCurvature, damp
 
 
 class StopForward(Exception):
@@ -23,9 +25,9 @@ def kronecker_factors(model, inputs, settings, modules, *, b_inputs=None, max_b_
     b_inputs = inputs if b_inputs is None else b_inputs
     dtype = getattr(torch, settings.dtype)
     vocabulary = {name: VocabularyStatistics(module, dtype) for name, module in modules.items()
-                  if isinstance(module, VocabularyModule)}
+                  if isinstance(module, VocabularyView)}
     observations = len(modules) - len(vocabulary) + sum(len(module.roles()) for module in modules.values()
-                                                     if isinstance(module, VocabularyModule))
+                                                     if isinstance(module, VocabularyView))
 
     def sampled(gradient, count):
         if settings.causal:
@@ -160,19 +162,9 @@ def inverse(matrix, keep=None):
     return result
 
 
-def dot(first, second, chunk=1 << 22):
-    """Sum of elementwise products, accumulated in float64 over chunks so no full-size temporary is made."""
-    total = 0.
-    for name in first:
-        a, b = first[name].reshape(-1), second[name].reshape(-1)
-        for start in range(0, a.numel(), chunk):
-            total += float(torch.dot(a[start:start + chunk].double(), b[start:start + chunk].double()))
-    return total
-
-
 class KFAC:
     """Block-diagonal metric: module m contributes B_m V A_m; no cross-module terms. Inverses are restricted to the
-    rows and columns that still hold a `live` coordinate."""
+    rows and columns that still hold a `live` coordinate. Precision copies without inverses only supply products."""
     def __init__(self, factors, *, inverses=False, live=None):
         self.factors = factors
         self.vocabulary = {name: VocabularyCurvature(values, None if live is None else live[name], inverses)
@@ -186,12 +178,6 @@ class KFAC:
         return {name: self.vocabulary[name].product(value) if name in self.vocabulary else
                 self.factors[name][1] @ value @ self.factors[name][0] for name, value in values.items()}
 
-    def diagonal(self, name):
-        if name in self.vocabulary:
-            return self.vocabulary[name].diagonal()
-        a, b = self.factors[name]
-        return b.diag()[:, None] * a.diag()[None, :]
-
     def inverse_diagonal(self, name):
         if name in self.vocabulary:
             return self.vocabulary[name].inverse_diagonal()
@@ -199,159 +185,14 @@ class KFAC:
         return b.diag()[:, None] * a.diag()[None, :]
 
     def precondition(self, values):
-        if self.inverses is None:
-            return {name: value / self.diagonal(name).clamp_min(torch.finfo(value.dtype).tiny)
-                    for name, value in values.items()}
         return {name: self.vocabulary[name].precondition(value) if name in self.vocabulary else
                 self.inverses[name][1] @ value @ self.inverses[name][0] for name, value in values.items()}
 
-
-def conjugate_gradient(metric, rhs, free, *, tolerance, iterations, patience=None, damage=None, drop=0.):
-    """Preconditioned CG for F_FF x = rhs_F from x = 0 until the residual norm reaches `tolerance`; with `patience`,
-    also stop once that many iterations pass without a 1% improvement. With the starting `damage`, also stop once an
-    iteration lowers the quadratic by less than `drop` times its current value (each step lowers it by alpha r'z / 2).
-    Returns x, iterations, whether the curvature stayed positive and whether the damage criterion was met."""
-    def masked(values):
-        """Zero the fixed coordinates in place (every caller passes freshly made tensors)."""
-        for name, tensor in values.items():
-            tensor.masked_fill_(~free[name], 0.)
-        return values
-
-    def residual():
-        return masked({name: product.neg_().add_(rhs[name]) for name, product in metric.product(x).items()})
-
-    x = {name: torch.zeros_like(tensor) for name, tensor in rhs.items()}
-    current, count, best, waited, change = masked({name: tensor.clone() for name, tensor in rhs.items()}), 0, math.inf, 0, 0.
-    if math.sqrt(dot(current, current)) <= tolerance:
-        return x, count, True, True
-    z = masked(metric.precondition(current))
-    direction, rz = z, dot(current, z)
-    for count in range(1, iterations + 1):
-        product = masked(metric.product(direction))
-        curvature = dot(direction, product)
-        if not math.isfinite(curvature) or curvature <= 0:
-            return x, count, False, False
-        alpha = rz / curvature
-        for name in x:
-            x[name].add_(direction[name], alpha=alpha)
-            current[name].sub_(product[name], alpha=alpha)
-        if damage is not None:
-            change -= .5 * alpha * rz
-            if .5 * alpha * rz <= drop * (damage + change):
-                return x, count, True, True
-        norm = math.sqrt(dot(current, current))
-        if norm <= tolerance:
-            current = residual()  # A fresh residual guards against recursive drift.
-            if math.sqrt(dot(current, current)) <= tolerance:
-                break
-            z = masked(metric.precondition(current))
-            direction, rz = z, dot(current, z)
-            continue
-        best, waited = (norm, 0) if norm < .99 * best else (best, waited + 1)
-        if patience is not None and waited >= patience:
-            break
-        z = masked(metric.precondition(current))
-        next_rz = dot(current, z)
-        for name in z:  # the previous direction is not needed again, so it is updated in place
-            direction[name].mul_(next_rz / rz).add_(z[name])
-        rz = next_rz
-    return x, count, True, False
+    def to(self, dtype, *, names):
+        return KFAC({name: tuple(factor.to(dtype) for factor in self.factors[name]) for name in names})
 
 
-@torch.no_grad()
-def masked_cg(metric, reference, start, free, *, rtol, iterations, stop="residual", equalities=None):
-    """Minimise 0.5 (V-W)' F (V-W) over the free coordinates; the rest stay at `start`.
-
-    `stop=residual` ends when the residual falls to `rtol` times the gradient at W on the free coordinates (the
-    scale of the fixed deletions); `stop=damage` ends when an iteration lowers that quadratic, the predicted damage,
-    by less than `rtol` times its value. This is one CG solve in the factors' precision. Below float64, a solve that
-    stalls above its tolerance (a heavily pruned module) is then refined: float64 residuals from float64 copies of the
-    factors, made only then because they cost memory, and corrections in the factors' precision."""
-    def project(values):
-        return ({name: value.masked_fill_(~free[name], 0.) for name, value in values.items()}
-                if equalities is None else equalities.project(values, free))
-
-    class TangentMetric:
-        def __init__(self, curvature):
-            self.curvature = curvature
-
-        def product(self, values):
-            return project(self.curvature.product(project(values)))
-
-        def precondition(self, values):
-            return project(self.curvature.precondition(values))
-
-    def state(curvature, value, target):
-        delta = {name: value[name] - target[name] for name in value}
-        product = curvature.product(delta)
-        damage = .5 * dot(delta, product)
-        return project({name: tensor.neg_() for name, tensor in product.items()}), damage
-
-    def norm(values):
-        return math.sqrt(dot(values, values))
-
-    working = next(iter(metric.factors.values()))[0].dtype
-    lower = working != torch.float64
-    curvature, target = metric, reference
-    value = {name: tensor.clone() for name, tensor in start.items()}
-    if equalities is not None:
-        value = equalities.feasible(value, free)
-    initial_value = {name: torch.where(free[name], reference[name], tensor) for name, tensor in start.items()}
-    if equalities is not None:
-        initial_value = equalities.feasible(initial_value, free)
-    initial = norm(state(curvature, initial_value, target)[0])
-    roundoff = 0.
-    if equalities is not None:
-        # A feasible equality can leave only subtraction roundoff in the tangent gradient.
-        bound = 0.
-        for factors in metric.factors.values():
-            bound = max(bound, sum(float(a.abs().sum(1).max()) * float(b.abs().sum(1).max() if b.ndim == 2 else b.abs().max())
-                                   for a, b in zip(factors[::2], factors[1::2])))
-        roundoff = 8 * torch.finfo(torch.float64).eps * bound * max(norm(reference), norm(value))
-    tolerance = max(rtol * initial, roundoff)
-    count, positive, converged = 0, True, initial <= roundoff
-    if not converged:
-        current, now = state(curvature, value, target)
-        step, count, positive, settled = conjugate_gradient(
-            metric if equalities is None else TangentMetric(metric), current, free,
-            tolerance=roundoff if stop == "damage" else tolerance, iterations=iterations,
-            patience=50 if lower else None, damage=now if stop == "damage" else None, drop=rtol)
-        for name in value:
-            value[name] += step[name]
-        converged = settled if stop == "damage" else norm(state(curvature, value, target)[0]) <= tolerance
-    if not converged and positive and lower:
-        curvature = KFAC({name: tuple(factor.double() for factor in metric.factors[name]) for name in reference})
-        target = {name: tensor.double() for name, tensor in reference.items()}
-        initial = norm(state(curvature, {name: tensor.double() for name, tensor in initial_value.items()}, target)[0])
-        tolerance = max(rtol * initial, roundoff)
-        value, previous = {name: tensor.double() for name, tensor in value.items()}, None
-        while count < iterations and positive:
-            current, now = state(curvature, value, target)
-            converged = (norm(current) <= tolerance if stop == "residual" else
-                         previous is not None and previous - now <= rtol * now)
-            if converged:
-                break
-            previous = now
-            step, used, positive, _ = conjugate_gradient(
-                metric if equalities is None else TangentMetric(metric),
-                {name: tensor.to(working) for name, tensor in current.items()}, free,
-                tolerance=roundoff if stop == "damage" else max(tolerance, 1e-3 * norm(current)),
-                iterations=iterations - count, patience=50, damage=now if stop == "damage" else None, drop=rtol)
-            count += max(used, 1)
-            for name in value:
-                value[name] += step[name].double()
-    if not positive:
-        raise RuntimeError("masked CG encountered nonpositive curvature")
-    residual = norm(state(curvature, value, target)[0])
-    relative = residual / initial if initial > 0 else 0.
-    if stop == "residual":
-        converged = residual <= tolerance
-    if not converged:
-        raise RuntimeError(f"masked CG ({stop}) did not converge in {iterations} iterations; relative residual={relative:g}")
-    value = {name: tensor.to(start[name].dtype) for name, tensor in value.items()}
-    return value if equalities is None else equalities.feasible(value, free)
-
-
-def damage(metric, reference, value):
-    delta = {name: value[name] - reference[name] for name in value}
-    return .5 * dot(delta, metric.product(delta))
+def load_metric(store, names, *, device, live=None):
+    factors = {name: tuple(factor.to(device) for factor in store.get(name, device)) for name in names}
+    return KFAC(factors, inverses=True,
+                live=None if live is None else {name: live[name].to(device) for name in names})

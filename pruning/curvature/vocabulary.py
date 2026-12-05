@@ -1,36 +1,7 @@
-"""Diagonal vocabulary factors with dense hidden factors; shared lookup/head weights form one block."""
+"""Role-specific vocabulary statistics and curvature approximation."""
 from __future__ import annotations
 
 import torch
-from torch import nn
-
-
-class VocabularyModule(nn.Module):
-    def __init__(self, embedding=None, head=None):
-        super().__init__()
-        if head is not None and head.bias is not None:
-            raise ValueError("Vocabulary curvature currently requires a bias-free output head")
-        self.embedding, self.head = embedding, head
-        if embedding is not None and head is not None and embedding.weight is not head.weight:
-            raise ValueError("A shared vocabulary block needs the same parameter object")
-        self.bias = None
-        self.out_features, self.in_features = self.weight.shape
-
-    @property
-    def weight(self):
-        return (self.embedding if self.embedding is not None else self.head).weight
-
-    def roles(self):
-        return [(role, module) for role, module in (("embedding", self.embedding), ("head", self.head)) if module is not None]
-
-
-def vocabulary_modules(model):
-    embedding, head = model.get_input_embeddings(), model.get_output_embeddings()
-    names = {id(module): name for name, module in model.named_modules()}
-    if embedding.weight is head.weight:
-        return {names[id(embedding)]: VocabularyModule(embedding, head)}
-    return {names[id(embedding)]: VocabularyModule(embedding=embedding),
-            names[id(head)]: VocabularyModule(head=head)}
 
 
 def damp(factor, amount):
@@ -111,9 +82,6 @@ class VocabularyCurvature:
 
     def product(self, value):
         return sum((value @ a) * b[:, None] for a, b in zip(self.factors[::2], self.factors[1::2]))
-
-    def diagonal(self):
-        return sum(b[:, None] * a.diagonal()[None] for a, b in zip(self.factors[::2], self.factors[1::2]))
 
     def inverse_weights(self):
         if self.weights is None:

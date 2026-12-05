@@ -1,25 +1,10 @@
-"""Physical inference representations, applied to canonicalized copies rather than pruning state."""
+"""Dense/sparse tensor storage accounting and CSR execution."""
 from __future__ import annotations
 
-import copy
-import hashlib
 from collections import Counter
-from contextlib import contextmanager
 import math
-from pathlib import Path
-
 import torch
 from torch import nn
-
-from pruning.nnprune.network import discover
-from pruning.nnprune import network
-from pruning import attention_compaction
-from pruning.attention_compaction import slice_linear
-from pruning import sharing_compaction
-
-IMPLEMENTATION = hashlib.sha256(Path(__file__).read_bytes() + Path(network.__file__).read_bytes()
-                                + Path(sharing_compaction.__file__).read_bytes()
-                                + attention_compaction.IMPLEMENTATION.encode()).hexdigest()[:16]
 
 
 def tensor_storage(tensor):
@@ -50,38 +35,6 @@ def storage_bytes(tensors):
 
 def model_bytes(model):
     return storage_bytes([*model.parameters(), *model.buffers()])
-
-
-def replace_module(model, name, replacement):
-    if not name:
-        return replacement
-    parent, _, child = name.rpartition('.')
-    model.get_submodule(parent).add_module(child, replacement)
-    return model
-
-
-@torch.no_grad()
-def slim(model):
-    """Shrink canonicalized groups discovered by the same adapter used during pruning."""
-    chains, gated, attention = discover(model)
-    for names, _ in chains:
-        for first, second in zip(names, names[1:]):
-            incoming, outgoing = model.get_submodule(first), model.get_submodule(second)
-            keep = outgoing.weight.ne(0).any(0)
-            if not keep.all():
-                replace_module(model, first, slice_linear(incoming, keep))
-                replace_module(model, second, slice_linear(outgoing, keep, 1))
-    for group in gated:
-        gate, up, down = (model.get_submodule(name) for name in group.names)
-        keep = down.weight.ne(0).any(0)
-        if not keep.all():
-            replace_module(model, group.gate, slice_linear(gate, keep))
-            replace_module(model, group.up, slice_linear(up, keep))
-            replace_module(model, group.down, slice_linear(down, keep, 1))
-    for group in attention:
-        name = group.q.rpartition('.')[0]
-        model = replace_module(model, name, attention_compaction.compact_attention(model.get_submodule(name), group))
-    return model
 
 
 class CSRWeight(nn.Module):
@@ -214,48 +167,3 @@ def csr(model, device):
     result = convert(model)
     return result, {"csr_layers": converted, "dense_fallback": fallback,
                     'csr_output_layout': {str(dtype): 'direct' if value else 'transposed-copy' for dtype, value in direct.items()}}
-
-
-# A backend accepts a CPU model and its explicit inference device and returns (model, representation metadata).
-BACKENDS = {"csr": csr, "dense": lambda model, device: (model, {})}
-
-
-@contextmanager
-def inference_copy(model, device=None):
-    """Offload the pruning model before allocating an inference copy; restore its devices and RNG states."""
-    locations = [(module, kind, name, value.device)
-                 for module in model.modules() for kind in ("_parameters", "_buffers")
-                 for name, value in getattr(module, kind).items() if value is not None]
-    inference = None
-    devices = {value.index or 0 for _, _, _, value in locations if value.type == "cuda"}
-    if device is not None and torch.device(device).type == "cuda":
-        devices.add(torch.device(device).index or 0)
-    try:
-        model.cpu()
-        with torch.random.fork_rng(devices=sorted(devices)):
-            inference = copy.deepcopy(model).eval().requires_grad_(False)
-            for parameter in inference.parameters():
-                parameter.grad = None
-            yield inference
-    finally:
-        if inference is not None:
-            inference.cpu()
-        for module, kind, name, device in locations:
-            value = getattr(module, kind)[name]
-            if isinstance(value, nn.Parameter):
-                value.data = value.data.to(device)
-                if value.grad is not None:
-                    value.grad.data = value.grad.data.to(device)
-            else:
-                getattr(module, kind)[name] = value.to(device)
-
-
-def compact(model, settings, device):
-    """Lower a prepared inference copy into smaller modules and the selected weight storage format."""
-    if settings.get("structural", True):
-        model = slim(model)
-    model, shared = sharing_compaction.compact_sharing(model, sparse=settings['backend'] == 'csr')
-    model, metadata = BACKENDS[settings["backend"]](model, device)
-    return model.eval().requires_grad_(False), {"backend": settings["backend"],
-                                               "structural": settings.get("structural", True),
-                                               **attention_compaction.metadata(model), **shared, **metadata}

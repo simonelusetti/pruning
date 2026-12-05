@@ -148,7 +148,7 @@ class CompactAttention(nn.Module):
             result = self.out_proj(hidden_states[..., :0])
         for offset in offsets:
             result = result + offset
-        return api.attention_output(result, self.output_arity)
+        return (result, None, None) if self.output_arity == 3 else (result, None)
 
 
 @torch.no_grad()

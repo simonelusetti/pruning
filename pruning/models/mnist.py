@@ -32,41 +32,32 @@ def _idx(path, images):
         return torch.frombuffer(bytearray(stream.read()), dtype=torch.uint8).long()
 
 
-def mnist():
-    train = (_idx(DATA / "train-images-idx3-ubyte.gz", True),
-             _idx(DATA / "train-labels-idx1-ubyte.gz", False))
-    test = (_idx(DATA / "t10k-images-idx3-ubyte.gz", True),
-            _idx(DATA / "t10k-labels-idx1-ubyte.gz", False))
-    return train, test
-
-
-def model(device):
-    net = SimpleNN().to(device)
-    net.load_state_dict(torch.load(CHECKPOINT, map_location=device, weights_only=True))
-    return net.eval().requires_grad_(False)
-
-
 def nonzero(net):
     return sum(int(torch.count_nonzero(p)) for p in net.parameters())
 
 
-def test_splits(cfg, count):
+def test_splits(benchmark, count):
     """Disjoint selection, validation and reporting indices into the MNIST test set."""
-    order = torch.randperm(count, generator=torch.Generator().manual_seed(cfg.benchmark.validation_split_seed))
-    a, b = cfg.benchmark.validation_a, cfg.benchmark.validation_b
+    order = torch.randperm(count, generator=torch.Generator().manual_seed(benchmark.validation_split_seed))
+    a, b = benchmark.validation_a, benchmark.validation_b
     return {"selection": order[:a], "validation": order[a:a + b], "reporting": order[a + b:]}
 
 
 class MnistProblem(TorchProblem):
     dataset_name = "MNIST"
 
-    def __init__(self, cfg):
-        self.cfg = cfg
-        self.device = torch.device(cfg.runtime.device)
-        super().__init__(model(self.device))
-        self.train, test = mnist()
-        self.splits = {name: tensor_batches((test[0][ids], test[1][ids]), cfg.benchmark.batch_size)
-                       for name, ids in test_splits(cfg, len(test[0])).items()}
+    def __init__(self, benchmark, *, device, likelihood="auto", variance=1.):
+        self.benchmark, self.likelihood, self.variance = benchmark, likelihood, variance
+        self.device = torch.device(device)
+        net = SimpleNN().to(self.device)
+        net.load_state_dict(torch.load(CHECKPOINT, map_location=self.device, weights_only=True))
+        super().__init__(net.eval().requires_grad_(False))
+        self.train = (_idx(DATA / "train-images-idx3-ubyte.gz", True),
+                      _idx(DATA / "train-labels-idx1-ubyte.gz", False))
+        test = (_idx(DATA / "t10k-images-idx3-ubyte.gz", True),
+                _idx(DATA / "t10k-labels-idx1-ubyte.gz", False))
+        self.splits = {name: tensor_batches((test[0][ids], test[1][ids]), benchmark.batch_size)
+                       for name, ids in test_splits(benchmark, len(test[0])).items()}
         self.total = sum(value.numel() for value in self.model.parameters())
         self.initial_nonzero = nonzero(self.model)
 
@@ -87,15 +78,14 @@ class MnistProblem(TorchProblem):
         return (x,), {}
 
     def losses(self, split):
-        estimation = self.cfg.branch.get("estimation", {})
-        return supervised_losses(self.model, self.splits[split], self.device, self.cfg.benchmark.batch_size,
-                                 likelihood=estimation.get("likelihood", "auto"), variance=estimation.get("variance", 1.))
+        return supervised_losses(self.model, self.splits[split], self.device, self.benchmark.batch_size,
+                                 likelihood=self.likelihood, variance=self.variance)
 
     def metrics(self, split):
-        if self.cfg.branch.get("estimation", {}).get("likelihood", "auto") == "gaussian":
+        if self.likelihood == "gaussian":
             return {}
         return classification_metrics(self.model, self.splits[split], self.device)
 
     def split_metadata(self, split):
         return {"dataset": self.dataset_name, "split": split, "count": len(self.splits[split].dataset),
-                "seed": self.cfg.benchmark.validation_split_seed}
+                "seed": self.benchmark.validation_split_seed}

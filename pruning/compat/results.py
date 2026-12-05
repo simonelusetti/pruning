@@ -290,7 +290,7 @@ def saved_curve(path, result, config):
         artifact = row.get("model_artifact")
         if not artifact or not (path / artifact).is_file() or (path / artifact).stat().st_size == 0:
             return False
-    from pruning.engine import targets
+    from pruning.runner import targets
     expected = set(round(value, 10) for value in targets(config.schedule))
     if config.branch.name != "native" or config.branch.options.program == "berman":
         expected.add(0.)

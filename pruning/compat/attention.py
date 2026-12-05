@@ -13,10 +13,6 @@ def output_arity(module):
     return 3 if "past_key_value" in inspect.signature(module.forward).parameters else 2
 
 
-def attention_output(value, arity):
-    return (value, None, None) if arity == 3 else (value, None)
-
-
 def check_uncached(past_key_values, options):
     if past_key_values is not None or options.get("past_key_value") is not None or options.get("use_cache", False):
         raise ValueError("Compacted attention requires use_cache=False and no past key/value cache")

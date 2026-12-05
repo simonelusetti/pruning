@@ -24,11 +24,6 @@ class ParameterSlice:
                 live = torch.cat((live, bias.ne(0).any().reshape(1)))
         return live[self.index.to(live.device)].any(1)
 
-    def zero(self, state, members, fan=None):
-        value = state.values[self.name]
-        ids = self.index.to(value.device)[members.to(value.device)].flatten()
-        state.zero(self.name, (ids, slice(None, fan)) if self.axis == 0 else (slice(None), ids))
-
 
 @dataclass(frozen=True)
 class ZeroCondition(ParameterSlice):
@@ -38,13 +33,12 @@ class ZeroCondition(ParameterSlice):
     def satisfied(self, parameters):
         return ~self.active(parameters, self.fan)
 
-    def changes(self, members, shape, device):
+    def assignment(self, members, shape, device):
         ids = self.index[members.cpu()].flatten().to(device)
-        if self.axis == 0:
-            columns = torch.arange(shape[1] if self.fan is None else self.fan, device=device)
-            return self.name, ids.repeat_interleave(len(columns)), columns.repeat(len(ids))
-        rows = torch.arange(shape[0], device=device)
-        return self.name, rows.repeat_interleave(len(ids)), ids.repeat(len(rows))
+        rows = ids if self.axis == 0 else torch.arange(shape[0], device=device)
+        columns = ids if self.axis == 1 else torch.arange(shape[1] if self.fan is None else self.fan, device=device)
+        coordinates = (rows[:, None] * shape[1] + columns).flatten()
+        return Assignment(self.name, 2, coordinates, torch.zeros(len(coordinates), device=device))
 
 
 @dataclass(frozen=True)
@@ -77,7 +71,9 @@ class Structure:
             columns = destination.index.to(device)[members.to(device)].flatten()
             state.fold(source.name, rows, destination.name, columns, self.activation, fans)
         for part in self.parts:
-            part.zero(state, members)
+            device = state.values[part.name].device
+            ids = part.index.to(device)[members.to(device)].flatten()
+            state.zero(part.name, (ids, slice(None)) if part.axis == 0 else (slice(None), ids))
 
 
 @dataclass(frozen=True)
@@ -106,28 +102,6 @@ class FixedCondition:
     def edges(self):
         return ()
 
-    def damage(self, parameters, metric):
-        total = next(iter(parameters.values())).new_zeros(())
-        for assignment in self.assignments:
-            value = parameters[assignment.name]
-            index = assignment.index.to(value.device)
-            current = value.reshape(-1)[index] if assignment.axis == 2 else value[index] if assignment.axis == 0 else value[:, index]
-            delta = assignment.value.to(value) - current
-            if not delta.ne(0).any():
-                continue
-            a, b = metric.factors[assignment.name]
-            if assignment.axis == 2:
-                rows, cols = index // value.shape[1], index % value.shape[1]
-                inverse_a, inverse_b = metric.inverses[assignment.name]
-                gram = inverse_b[rows[:, None], rows] * inverse_a[cols[:, None], cols]
-                total += .5 * (delta @ torch.linalg.solve(gram, delta))
-            elif assignment.axis == 0:
-                weight = torch.linalg.inv(metric.inverses[assignment.name][1][index][:, index])
-                total += .5 * ((weight @ delta) * (delta @ a)).sum()
-            else:
-                weight = torch.linalg.inv(metric.inverses[assignment.name][0][index][:, index])
-                total += .5 * ((b @ delta) * (delta @ weight)).sum()
-        return total.clamp_min(0)
 
     def cpu(self):
         return FixedCondition(tuple(Assignment(part.name, part.axis, part.index.cpu(), part.value.cpu())
@@ -162,27 +136,13 @@ class QueryBias:
 
 
 @dataclass(frozen=True)
-class CanonicalRewrite:
+class Rewrite:
     name: str
-    conditions: tuple
+    condition: object
     effect: Merge | Bilinear | QueryBias | None
 
-    def candidates(self):
-        return (RewriteChoice(self, condition) for condition in self.conditions)
-
-
-@dataclass(frozen=True)
-class RewriteChoice:
-    structure: CanonicalRewrite
-    condition: object
-
-    @property
-    def name(self):
-        return self.structure.name
-
     def cpu(self):
-        condition = self.condition.cpu()
-        return RewriteChoice(CanonicalRewrite(self.name, (condition,), self.structure.effect), condition)
+        return Rewrite(self.name, self.condition.cpu(), self.effect)
 
 
 def condition_groups(structures):
@@ -221,10 +181,6 @@ def score_dims(heads, width, rotary):
     return rows.reshape(-1, 1)
 
 
-def head_rows(heads, width):
-    return torch.arange(width, device="cpu").view(heads, -1)
-
-
 def identity(value):
     return value
 
@@ -240,10 +196,70 @@ def attention_structures(parameters, names, heads, rotary, *, nested=False, cons
     conditions = (ZeroCondition(q, 0, scores), ZeroCondition(k, 0, scores, key_width))
     structures.append(Structure("query_key", parts, conditions))
     if nested:
-        rows = head_rows(heads, width)
+        rows = torch.arange(width, device="cpu").view(heads, -1)
         extra = (ParameterSlice(q, 0, rows), ParameterSlice(k, 0, rows))
         structures.extend(neuron_structures(parameters, v, o, identity, index=rows, prefix="head", extra=extra))
     if not rotary and parameters[k][1] is not None:
         bias_column = torch.tensor([[parameters[k][0].shape[1]]], device="cpu")
         structures.append(Structure("key_bias", (ParameterSlice(k, 1, bias_column),), ()))
     return structures
+
+
+def structure_pool(values, fans, groups, *, nested=True, scoring=False, constrain_key_bias=True):
+    parameters = {name: (value[:, :fans[name]], value[:, -1] if value.shape[1] > fans[name] else None)
+                  for name, value in values.items()}
+    chains, gated, attention = groups
+    result = []
+    for names, activations in chains:
+        if set(names) <= values.keys():
+            for left, right, activation in zip(names, names[1:], activations):
+                fan_in, fan_out = neuron_structures(parameters, left, right, activation)
+                result.extend((fan_in, fan_out) if scoring else (fan_out, fan_in))
+    for group in gated:
+        if set(group.names) <= values.keys():
+            result.append(gated_structure(parameters, group.names))
+    for group in attention:
+        if not set(group.names) <= values.keys():
+            continue
+        items = attention_structures(parameters, group.names, group.heads, group.rotary,
+                                                nested=nested, constrain_key_bias=constrain_key_bias)
+        if scoring:
+            result.extend(item for item in items if item.conditions)
+        else:
+            by_name = {item.name: item for item in items}
+            order = ('value_out', 'value_in', 'head_out', 'head_in', 'key_bias', 'query_key')
+            result.extend(by_name[name] for name in order if name in by_name)
+    return result
+
+
+def solve_units(initial, groups, *, mode, sharing):
+    chains, gated, attention = groups
+    if mode == "weights":
+        return [((name,), ()) for name in initial]
+    units, used = [], set()
+    for names, _ in chains:
+        units.append((names, ()))
+        used.update(names)
+    for group in gated:
+        units.append((group.names, ()))
+        used.update(group.names)
+    for group in attention:
+        units.append((group.names, (group,)))
+        used.update(group.names)
+    units += ([((name,), ()) for name in initial if name not in used]
+              if mode == "both" or sharing else [])
+    if sharing.get('matrix') == 'local':
+        merged = []
+        for names, attentions in units:
+            while True:
+                parents = {name.rpartition('.')[0] for name in names}
+                matches = [index for index, (other, _) in enumerate(merged)
+                           if parents & {name.rpartition('.')[0] for name in other}]
+                if not matches:
+                    break
+                for index in reversed(matches):
+                    other, previous = merged.pop(index)
+                    names, attentions = (*other, *names), (*previous, *attentions)
+            merged.append((names, attentions))
+        units = merged
+    return units

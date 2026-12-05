@@ -12,10 +12,11 @@ from contextlib import contextmanager
 
 import torch
 
-from pruning.compaction import IMPLEMENTATION as COMPACTION_IMPLEMENTATION
-from pruning.compaction import compact, inference_copy, model_bytes, storage_bytes, tensor_storage
-from pruning.nnprune.canonicalize import canonicalize_model
-from pruning.nnprune.canonicalize import IMPLEMENTATION as CANONICALIZATION_IMPLEMENTATION
+from pruning.compaction.compact import IMPLEMENTATION as COMPACTION_IMPLEMENTATION
+from pruning.compaction.compact import compact, inference_copy
+from pruning.compaction.sparse import model_bytes, storage_bytes, tensor_storage
+from pruning.canonicalization import canonicalize_model
+from pruning.canonicalization import IMPLEMENTATION as CANONICALIZATION_IMPLEMENTATION
 
 IMPLEMENTATION = ":".join((CANONICALIZATION_IMPLEMENTATION, COMPACTION_IMPLEMENTATION,
                             hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]))

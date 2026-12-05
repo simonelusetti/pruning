@@ -82,8 +82,8 @@ def compact_sharing(model, *, sparse):
     policy = getattr(model, '_pruning_sharing', {})
     if not policy.get('edges'):
         return model, {}
-    from pruning.compaction import CSRWeight, model_bytes, storage_bytes
-    from pruning.nnprune.network import full
+    from pruning.compaction.sparse import CSRWeight, model_bytes, storage_bytes
+    from pruning.models.structure import full
     def affine(module):
         return full(module) if isinstance(module, nn.Linear) else module.weight.detach()
     named = dict(model.named_modules())

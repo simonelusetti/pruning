@@ -1,8 +1,16 @@
-"""Composition of computation merges and certified attention null directions."""
+"""Fixed-shape canonicalization: shared effects, conservative planning and model installation."""
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
 import torch
-from pruning.nnprune.structures import Merge, Bilinear, QueryBias
+from pruning.models import structure as model_structure
+from pruning.candidates import structures
+from pruning.models.structure import discover, full, write
+from pruning.candidates.structures import Merge, Bilinear, QueryBias, structure_pool
+
+IMPLEMENTATION = hashlib.sha256(Path(__file__).read_bytes() + b"".join(
+    Path(module.__file__).read_bytes() for module in (model_structure, structures))).hexdigest()[:16]
 
 
 class CanonicalState:
@@ -230,3 +238,40 @@ def compose(effects, state, fans, attention=()):
             reduce_pair(state, o, v, index, 1, left, right)
         else:
             reduce_pair(state, q, k, index, 0, left, right)
+
+
+@torch.no_grad()
+def canonicalize(values, fans, groups, *, effects=(), known=None, active=None, extended=False):
+    concrete = known is None
+    known = known if known is not None else {name: torch.ones_like(value, dtype=torch.bool) for name, value in values.items()}
+    active = active if active is not None else {name: value.ne(0) for name, value in values.items()}
+    state = CanonicalState(values, known, active, concrete=concrete)
+    compose(effects, state, fans, groups[2] if extended else ())
+    state.cleanup(structure_pool(values, fans, groups), fans)
+    return state
+
+
+@torch.no_grad()
+def canonicalize_model(model):
+    groups = discover(model)
+    # Bound temporary storage to a group: the original model and its inference copy already coexist.
+    components = [names for names, _ in groups[0]] + [group.names for group in (*groups[1], *groups[2])]
+    for names in components:
+        modules = {name: model.get_submodule(name) for name in names}
+        values = {name: full(module) for name, module in modules.items()}
+        state = canonicalize(values, {name: module.in_features for name, module in modules.items()}, groups, extended=True)
+        for name, module in modules.items():
+            write(module, state.values[name])
+        del state, values
+    return model
+
+
+def count_removed(modules, groups):
+    """Extra logical removals from fixed-shape canonicalization, without changing pruning state."""
+    (chains, gated, attention), count = groups, 0
+    for names in [names for names, _ in chains] + [group.names for group in gated + attention]:
+        values = {name: full(modules[name]).float() for name in names}
+        nonzero = {name: value.ne(0) for name, value in values.items()}
+        canonicalize(values, {name: modules[name].in_features for name in values}, groups)
+        count += sum(int((nonzero[name] & values[name].eq(0)).sum()) for name in names)
+    return count

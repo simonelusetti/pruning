@@ -1,104 +1,172 @@
-# Pruning codebase map
+# Codebase map and simplicity audit
 
-Current working tree, 5 December 2026, including the shared discovery and canonicalization cleanup.
+The project asks whether choosing structures can prune a model more effectively than choosing individual weights. It needs one internal pruning method, comparable published baselines, loss evaluation and honest resource measurements. A general model compiler or experiment framework is outside that goal.
 
-**Pruning keeps the architecture and tensor shapes fixed. Compaction physically shrinks a separate inference copy at evaluation boundaries.** Canonicalization preserves the already-pruned function; imposing new pruning constraints can change it.
+This map covers maintained code. Read the [execution flow](#execution-flow-and-layout) and [audit](#does-all-of-this-need-to-exist) first; the tables are a lookup guide to each file and its internal responsibilities.
 
-## Architecture contract
+## Execution flow and layout
 
-- **Model access and discovery** describe parameters, MLPs, gated channels, attention and shared ownership once. Pruning selects its allowed scope; compaction uses the inference copy's scope.
-- **Pruning** owns targets, substeps, candidate prices, selection, original-coordinate requirements, compensation and persistent masks/ties. Numerical curvature and solver functions serve this process.
-- **Canonicalization** owns function-preserving algebra at fixed shapes. Prediction and execution share effect operations; uncertainty bookkeeping determines which gains can be promised. Cleanup reports retired/restored coordinates and changes of representation.
-- **Compaction** changes shapes, storage and execution only on an evaluation copy. It consumes canonicalized values and never feeds its modules back into pruning or bare checkpoints.
-- **Evaluation** measures quality on pruning state, verifies the inference copy, and measures its resources. Representation attempts fail independently. Stored bytes, peak memory and matrix FLOPs are distinct metrics; latency requires its own measurement.
-- **Forge and recording** retain configuration, run management, scientific results and artifacts. Refactoring these boundaries does not authorize experiments or alter saved runs.
+`train.py` → `runner.run_experiment` → model adapter + `runner.Pruner` → `runner.run_path`.
 
-## The flow of an internal run
+The runner owns step/substep scheduling. A structural substep calls `scoring.score` → `ranking.rank` → `compensation.compensate` → `canonicalization.canonicalize` → `state.install`. Ranking receives captured tensor context and precomputed costs and returns the selected requirements. The runner supplies each connected solve component to compensation, then explicitly canonicalizes and installs its returned values. `ParameterSnapshot` carries captured tensors and topology across these boundaries; it contains no model adapter or configuration.
 
-```mermaid
-flowchart TD
-    A["Configuration and Forge run"] --> B["runner.py: choose model and method"]
-    B --> C["engine.py: evaluated step loop"]
-    C --> D["Score, select, jointly compensate"]
-    D --> E["Canonicalize at fixed shapes; update masks"]
-    E --> C
-    C --> F["Evaluate loss on the pruning model"]
-    F --> G["Copy model; canonicalize; physically compact"]
-    G --> H["Check outputs; measure memory and matrix operations"]
-    H --> I["Record results and save the bare pruning model"]
+The weight-only path uses `score_weights` and `rank_weights` in the same phase modules. It streams scores and returns threshold-selected masks without constructing a model-wide constraint snapshot. Both paths use the same compensation and cleanup operations.
+
+At evaluation, loss uses the pruning model. `profiling.measure_model` makes a separate copy, canonicalizes it, physically compacts it, verifies its outputs and measures resources. The next pruning step continues from the original pruning state. Bare checkpoints also contain that state, never the compacted copy.
+
+```text
+pruning/
+├── runner.py               setup and step/substep coordination
+├── state.py                model access, masks and installation
+├── scoring.py              individual candidate damage
+├── ranking.py              selection and interaction bookkeeping
+├── constraints.py          equalities and requirement propagation
+├── compensation.py         constrained quadratic solves
+├── canonicalization.py     fixed-shape algebraic cleanup
+├── evaluation.py           predictive metrics
+├── profiling.py            inference verification and measurement
+├── candidates/
+│   ├── structures.py       structural requirements and effects
+│   ├── attention.py        finite attention identities
+│   └── sharing.py          sharing candidates
+├── curvature/
+│   ├── kfac.py             K-FAC estimation and metric
+│   ├── vocabulary.py       vocabulary approximation
+│   └── solve.py            shared metric linear algebra
+├── compaction/
+│   ├── compact.py          physical transformation coordination
+│   ├── sparse.py           sparse execution and storage accounting
+│   ├── attention.py        smaller attention execution
+│   └── sharing.py          dictionary storage and execution
+├── models/                 model adapters and shared discovery
+├── baselines/              pinned author-program adapters
+├── compat/                 historical formats and library differences
+└── data/results/checkpoint/plot/sweep utilities listed below
 ```
 
-A **step** reaches a deletion target and evaluates. Its **substeps** perform scoring, selection, compensation and cleanup. The compacted copy is discarded; subsequent pruning continues from the fixed-shape state. Step 0 also receives resource evaluation.
+Each package has multiple distinct implementations. Single-stage implementations remain individual files; package markers contain no dispatch machinery.
 
-## Where each part lives
+## Pruning phases and mathematics
 
-### Setup and model access
+All paths below are relative to `pruning/`.
 
-| Files | Job |
+| File | What it implements internally |
 | --- | --- |
-| [conf/](conf/) | Settings for models, methods, data, schedules, devices, compaction and profiling. |
-| [train.py](train.py) | Command entry point: compose settings, translate old arguments, start the Forge run. |
-| [runner.py](pruning/runner.py) | Validate settings, construct the model/method, select internal or native execution, record implementation versions. |
-| [models/base.py](pruning/models/base.py) | Common model access, snapshots, rollback, logical counts and a thin adapter to shared canonicalization. |
-| [models/mnist.py](pruning/models/mnist.py), [models/opt.py](pruning/models/opt.py) | Model/data adapters. `mnist.py` handles Berman's SimpleNN; `opt.py` handles both OPT and LLaMA, including their structural groups. |
-| [data.py](pruning/data.py), [evaluation.py](pruning/evaluation.py) | Data loading/window selection; loss, accuracy and validation statistics. These measure model quality. |
+| [scoring.py](pruning/scoring.py) | `score` prices structural, finite attention and sharing candidates from a `ParameterSnapshot` snapshot, stored factors and explicit phase settings. `ScoredCandidates` carries the snapshot, solve units, scalar prices, structural alternatives, joint prices, rewrites and whether scalar candidates are enabled. `parameter_costs` handles scalar prices and existing ties; `constraint_costs_for`, `conditioned`, `blocks` and `structure_costs` calculate zero-cut prices. `fixed_cost` and `equality_cost` own finite/equality pricing. `score_weights` writes chunkable weight-only scores. Scoring never reads a model, pruning-state object or full configuration. |
+| [ranking.py](pruning/ranking.py) | `rank` creates the selection ledger and returns chosen original-coordinate requirements. `Ranking` compares damage per additional removal, updates a heap and affected entries, resolves feasibility and implications through `Resolution`, and batches scalar choices. `Remaining` caches active coordinates, masked prices and the row/column costs and counts that ranking actually queries. `kth` finds thresholds over chunks without concatenation. `rank_weights` preserves streaming weight-only selection. Ranking receives no model, full configuration or curvature object. |
+| [constraints.py](pruning/constraints.py) | `Part` addresses coefficients; `Equalities` implements equality classes, feasibility, projection, independent-parameter discounts and detachment after coordinate changes. `retained`/`removed` validate ties and count logical removals; `closure`, `connected` and `connected_units` determine scope. `Resolution` owns selection requirements captured from a tensor snapshot. `propose` propagates assignments, rejects contradictions, previews conservative cleanup gain and detects implications; `accept` records choices. Preview values and uncertainty masks are temporary; only requirements, resulting activity and gain survive in candidate proposals. `count_removed` and `constraint_rank` support gain and implication calculations. No subset search or joint repricing occurs during selection. |
+| [compensation.py](pruning/compensation.py) | `compensate` receives a metric, reference/target tensors, free masks, equalities and solver settings; it returns compensated values and predicted damage. It neither reads nor installs model state. `masked_cg` enforces requirements, checks convergence and refines low-precision solves when needed. The metric owns precision conversion; compensation does not instantiate K-FAC. `damage` evaluates the quadratic change. |
+| [state.py](pruning/state.py) | `PruningState` owns affine tensor access, live/deletion masks, ties and logical removal accounting. `capture` produces a `ParameterSnapshot` snapshot containing values, masks, fans, topology and ties; native-precision activity is retained before casting. `install` writes an explicit canonicalization result and updates masks/ties, including selected fixed coordinates. `account` updates counts and checkpoint metadata; `removed` reads realized logical removal. State has no configuration, candidate-selection policy, curvature construction, solver or scheduling. |
+| [canonicalization.py](pruning/canonicalization.py) | One fixed-shape cleanup engine. `CanonicalState` tracks values, known/unknown coordinates, activity and changed/retired coordinates; its operations zero, add, rotate and fold. `compose` aggregates computation merges, routes effects to surviving heads and combines certified reductions. `basis`, `intersection` and `reduce_pair` do subspace arithmetic. `cleanup` applies enabled rules until stable. `canonicalize` handles tensor dictionaries; `canonicalize_model` handles inference copies. `count_removed` measures additional logical cleanup on copies without changing pruning state. |
+| [candidates/structures.py](pruning/candidates/structures.py) | `ParameterSlice` describes a footprint; `ZeroCondition` supplies sufficient zero requirements; `Structure` owns their common cleanup/folding operation. Factories and `structure_pool` assemble neurons, gated channels, attention coordinates and heads for scoring and cleanup. `solve_units` represents each solve unit with its module names and attention groups; `condition_groups` preserves footprint grouping and tie order. `Assignment`, `FixedCondition`, `Rewrite`, `Merge`, `Bilinear` and `QueryBias` describe requirements/effects. These definitions do not price candidates. |
+| [candidates/attention.py](pruning/candidates/attention.py) | `attention_rewrites` constructs finite attention assignments and certified basis-reduction effects: uniform or constant attention behavior, query-bias identities and score/value null directions. `_basis` and `_split` construct the identity subspaces. It does not infer extra deletions from small singular values of model weights. |
+| [candidates/sharing.py](pruning/candidates/sharing.py) | `EqualityCondition` supplies equality geometry (`difference`/`adjoint`) and device conversion. `objects`/`rewrites` enumerate enabled parameter, row, column, matrix, neuron or head pairs and head cancellation from a tensor snapshot. `Object` records a matching view and computation context. Pricing belongs to scoring; persistent equality machinery belongs to constraints. This module imports neither solvers nor scoring/curvature implementations. |
+| [curvature/kfac.py](pruning/curvature/kfac.py) | `kronecker_factors` collects activation/output-gradient moments using hooks and DataLoader batches, handles separate activation/gradient samples, damping and optional checkpointing, and delegates vocabulary statistics. `KFAC` supplies products, inverse diagonals, restricted inverses, preconditioning and precision conversion; `inverse` constructs restricted factor inverses. `load_metric` constructs a live-restricted metric from stored factors and explicit masks/device. It does not choose calibration refresh timing. |
+| [curvature/solve.py](pruning/curvature/solve.py) | `conjugate_gradient` and chunked `dot` are shared metric linear-algebra operations used by scoring and compensation. They accept explicit tensors/metrics, without configuration, models or phase scheduling. |
+| [curvature/vocabulary.py](pruning/curvature/vocabulary.py) | `VocabularyStatistics` accumulates role-specific moments; `VocabularyCurvature` implements their approximate metric, inverse diagonal and preconditioner without constructing a vocabulary-sized dense Fisher matrix. `damp` applies factor damping. Model discovery and tied-weight views are in `models/vocabulary.py`. |
 
-### Pruning at fixed shapes
+Canonicalization has explicit timing: extended attention preparation before a step; previews on copied tensors during selection; actual cleanup after compensation in each structural substep; and inference-copy preparation before compaction. Weight-only pruning retains its existing logical-deletion behavior and separately reports extra canonical removals.
 
-| Files | Job |
+## Models, data and loss
+
+| File | What it implements internally |
 | --- | --- |
-| [engine.py](pruning/engine.py) | Outer target/step loop: prune, evaluate, accept or roll back, request resource measurements, save reported points. |
-| [methods/pruning.py](pruning/methods/pruning.py) | Score the candidate pool and greedily choose additional removal. Uses the resolver to check combined requirements and gains. |
-| [methods/state.py](pruning/methods/state.py) | `PruningState` owns curvature collection, substeps, pruning masks, damage prices, joint compensation and cleanup installation. Numerical curvature remains in `kronecker.py`. |
-| [nnprune/kronecker.py](pruning/nnprune/kronecker.py), [vocabulary.py](pruning/nnprune/vocabulary.py) | Numerical curvature estimates and products, constrained quadratic solves, and the special approximation for embedding/output weights. |
-| [nnprune/structures.py](pruning/nnprune/structures.py) | Shared definitions: sufficient conditions, structural effects, parameter assignments, merges and attention null-direction descriptions. |
-| [nnprune/attention_conditions.py](pruning/nnprune/attention_conditions.py) | Construct finite attention assignments and their certified cleanup effects. No physical shrinking. |
-| [nnprune/sharing.py](pruning/nnprune/sharing.py) | Propose equalities, build transitive equality classes, check feasibility and count independent retained coefficients. |
-| [nnprune/resolution.py](pruning/nnprune/resolution.py) | Combine requirements in original scoring-substep coordinates. Reject contradictions, propagate implications and calculate conservative gains. |
-| [nnprune/canonicalize/](pruning/nnprune/canonicalize/) | `__init__.py`: one cleanup engine, structural-condition factory and model adapter. `effects.py`: the shared value/bookkeeping operations for zeroing, folding, merging and basis reduction. |
-| [nnprune/network.py](pruning/nnprune/network.py), [streaming.py](pruning/nnprune/streaming.py) | `network.py` discovers all supported groups and checks safe ownership. `streaming.py` stores factors/scores in memory or scratch files and finds selection thresholds. |
+| [models/structure.py](pruning/models/structure.py) | `discover` identifies linear/activation chains, gated MLPs and supported OPT/LLaMA attention groups, including constant inputs caused by zero normalization scales. `_traced_pairs` handles traceable functional activations; `independent_linears` guards exclusive use. `GatedGroup`/`AttentionGroup` record topology. `full`/`write` read and install an affine matrix including its bias column. Discovery does not canonicalize or physically shrink anything. |
+| [models/vocabulary.py](pruning/models/vocabulary.py) | `VocabularyView` is a plain parameter view presenting embedding/output uses of one weight as one pruning block; it is not an executable PyTorch module. `vocabulary_modules` detects ties so a shared weight is counted and constrained once. |
+| [models/base.py](pruning/models/base.py) | `TorchProblem` supplies snapshot/restore, affine access, cached topology discovery and logical parameter counts. Restoring preserves the metadata dictionary shared with `PruningState`. The short default `prepare` and `outside_removed` methods are deliberate adapter hooks. The adapter does not canonicalize tensors or decide pruning policy. |
+| [models/mnist.py](pruning/models/mnist.py) | Defines SimpleNN, reads the local MNIST IDX files, loads the official checkpoint and exposes `MnistProblem`. It owns deterministic disjoint test splits, training examples for curvature, inference inputs, per-example losses and classification metrics. `nonzero` supplies its initial/current count. |
+| [models/language.py](pruning/models/language.py) | `LanguageProblem` loads supported OPT/LLaMA models/tokenizers from model/data settings and explicit scope/device options. It exposes selected affine blocks, calibration tensors, loss batches and inference inputs. Layer helpers and `parameter_count` define scope; `language_splits` builds validation/reporting windows shared with native adapters. `prepare` loads the initial calibration draw; `draw(index)` loads a requested draw. The runner decides refresh timing and draw indices. No full experiment configuration is retained. |
+| [data.py](pruning/data.py) | Loads C4, BookCorpus and WikiText/PTB token sources; constructs calibration and evaluation windows with the requested seeds, offsets and contexts. Separate source loaders reflect actual dataset layouts. |
+| [evaluation.py](pruning/evaluation.py) | `prediction_loss` computes the requested supervised likelihood; `supervised_losses` and `language_losses` collect per-example/per-sequence losses. `classification_metrics` computes classification summaries. `loss_change` gives paired loss differences and uncertainty; `tensor_batches` creates a deterministic DataLoader. These routines measure loss, not resource costs. |
 
-### Physical compaction and resource evaluation
+## Physical inference representation
 
-| Files | Job |
+| File | What it implements internally |
 | --- | --- |
-| [profiling.py](pruning/profiling.py) | Manage the inference copy, call canonicalization/compaction, verify outputs, try fallback representations and measure resources. |
-| [compaction.py](pruning/compaction.py) | Physically shrink MLP/gated dimensions; choose dense or CSR storage; provide sparse linear/embedding execution and storage accounting. |
-| [attention_compaction.py](pruning/attention_compaction.py) | Build smaller attention projections and head groups. Handle reduced Q/K and value widths, masks and rotary positions. Current execution supports uncached self-attention. |
-| [sharing_compaction.py](pruning/sharing_compaction.py) | Replace repeated coefficients/rows/columns/matrices with dictionaries and executable lookup/reduction operations. |
+| [compaction/compact.py](pruning/compaction/compact.py) | `slim` physically slices canonicalized MLP/gated channels and delegates attention replacement. `compact` combines structural, dictionary and dense/CSR choices. `inference_copy` manages temporary copies, device restoration and RNG preservation; `replace_module` installs replacements. Backend dispatch has only the implemented dense and CSR choices. |
+| [compaction/sparse.py](pruning/compaction/sparse.py) | `CSRWeight`, `CSRLinear` and `CSREmbedding` store/execute sparse weights while preserving supported aliases. `csr` checks runtime kernel support and only converts when storage decreases. `tensor_storage`, `storage_bytes` and `model_bytes` count unique dense/sparse storage, including indices and shared aliases. |
+| [compaction/attention.py](pruning/compaction/attention.py) | `slice_linear` constructs smaller projections. `compact_attention` removes unused head dimensions and groups heads by execution needs. `HeadGroup` executes standard, uniform, constant-query or constant-value attention with the appropriate masks, rotary positions and original scaling. `CompactAttention` combines groups and returns the expected API tuple. `metadata` reports physical reductions. This module consumes canonicalized values; it does not own algebraic cleanup. |
+| [compaction/sharing.py](pruning/compaction/sharing.py) | `compact_sharing` considers dictionary storage for affected equal matrices/rows/columns/scalars, including index cost and competing CSR size. `Dictionary` holds shared values; `SharedMatrix` performs embedding/linear execution, reusing row computations or summing equal-column inputs where possible. General scalar dictionaries reconstruct a matrix during execution. `index_dtype` chooses index storage. |
+| [profiling.py](pruning/profiling.py) | `measure_model` coordinates copy → canonicalization → compaction → output verification → resource measurement. It records unsuccessful attempts and tries supported simpler representations. `verify_float64` rechecks failed FP32 comparisons; `ieee_matmul` controls TF32. `profile` counts matrix products and traces peak tensor allocations, honoring sparse-operation counts. `_resident_bytes`/`_ancestor` handle storage attribution and nested-event counting. `measure_problem` adapts internal/native problems. Implementation fingerprints separate unlike measurements. |
 
-### Results, baselines and utilities
+## Execution, results and commands
 
-| Files | Job |
+| File | What it implements internally |
 | --- | --- |
-| [results.py](pruning/results.py), [checkpoints.py](pruning/checkpoints.py) | Record scientific curves and checkpoint links; save bare models and mask/sharing metadata. Forge owns run lifecycle and scalar logging. |
-| [plot_results.py](pruning/plot_results.py), [plots.py](pruning/plots.py) | Read saved runs and draw loss versus removal, peak memory savings and matrix-operation savings. No pruning launches. |
-| [reprofile.py](pruning/reprofile.py) | Remeasure saved language-model checkpoints through the shared profiler; write supplementary profiles without rerunning pruning. |
-| [sweeps.py](pruning/sweeps.py) | Define the benchmark grid, check completeness, apply resource/priority/stop-file policy and delegate execution to Forge. Defaults to inventory. |
-| [baselines/](pruning/baselines/) | `specs.py` pins author code/environments; `bootstrap.py` fetches it; `native.py` launches it. `native_eval.py` scores outputs; `native_profile.py` and `native_reference.py` use the shared profiler. `berman_loss.py` observes native Berman metrics/checkpoints. |
-| [compat/](pruning/compat/) | Translate historical settings/results and adapt older PyTorch/attention/dataset interfaces. `results.py` also owns run discovery, saved-curve completeness and old/new plot cohort selection. |
-| [paths.py](pruning/paths.py), [requirements.txt](requirements.txt) | Shared storage paths and project dependency pins. Forge is a separate sibling checkout. |
+| [../train.py](train.py) | Hydra/Forge entry point: translates accepted legacy arguments, starts a Forge run, calls the runner and finishes the run. The completion hook uses the active Python environment for plotting. |
+| [runner.py](pruning/runner.py) | `validate`/`validate_pruning` check settings. `run_experiment` creates adapters/methods and records scientific metadata; `label` formats descriptions. `Pruner` owns the step loop directly: solve-unit scheduling, factor preparation, quotas, calibration refresh and scoring → ranking → compensation → canonicalization → installation. `Store` and the runner context own factor/score storage and lifetime. `targets` expands schedules. `run_path` evaluates step 0 and later steps, owns acceptance and rollback on rejection or exception, records metrics and requests checkpoints. Forge owns run status. |
+| [results.py](pruning/results.py) | `Recorder` atomically writes `result.json`, records evaluated points and in-step progress, logs finite scalars through Forge and links checkpoints. Its step context records failures; it does not restore models. `scalar_metrics` selects numeric logs. This records scientific state rather than implementing a second run manager. |
+| [checkpoints.py](pruning/checkpoints.py) | `save_model` atomically saves a bare model, structure metadata and point metadata. Kept independent of Forge so native subprocesses can save the same artifact format. |
+| [paths.py](pruning/paths.py) | Central repository, output, cache, checkpoint, vendor and scratch locations. No execution logic. |
+| [plot_results.py](pruning/plot_results.py) | Plot command and renderer together. `main` selects saved settings/generations and serializes refreshes. `plot` renders loss versus removal, peak memory or matrix operations, requiring compatible measurement policies and marking fallback points. `family`, `setting`, `ordered` and `styles` organize labels and colors. Plotting only reads saved experiments. |
+| [reprofile.py](pruning/reprofile.py) | `measure` loads a saved bare checkpoint in the appropriate environment and calls the resource pipeline. `main` selects runs, measures points and untouched references, writes versioned profile overlays and redraws plots. It does not prune again or overwrite source results. |
+| [sweeps.py](pruning/sweeps.py) | `jobs` describes the agreed Berman/OPT grid. `completed` checks saved curves/checkpoints through Forge artifacts. `run` either inventories it or submits jobs with `forge.grid(..., subprocess=True)`, applying resource thresholds, priorities and the stop file. `stamp` timestamps queue messages. Execution is explicit; default inventory launches nothing. |
 
-### Stored material
+## Published baseline adapters
 
-| Location | Contents |
+These files run pinned author programs; they do not contain alternative internal pruning implementations. Details of the environments and inputs are in [baselines/README.md](pruning/baselines/README.md).
+
+| File under `pruning/baselines/` | What it implements internally |
 | --- | --- |
-| `outputs/xps/` | Forge runs: saved settings, results, bare model checkpoints and supplementary profiles. |
-| `outputs/cache/`, `outputs/checkpoints/`, `outputs/vendor/`, `outputs/envs/` | Datasets/model caches, starting checkpoints, pinned author repositories and native environments. |
-| `outputs/plots/`, `outputs/run_source/` | Generated figures and frozen source snapshots for experiment provenance. |
-| [handoff/](handoff/) | Standing agreements, terminology, research assumptions, dated operational context and migration instructions. |
-| [sources/](sources/) | Papers, project notes and archival original code. This archive is intentionally preserved, not maintained duplicate framework code. |
+| [specs.py](pruning/baselines/specs.py) | Pinned repositories, commits, environment versions, model/data settings, native evaluation settings and dataset revisions. |
+| [bootstrap.py](pruning/baselines/bootstrap.py) | `command_plan` and `main` inspect/fetch/check out the pinned source trees. Source setup is separate from experiments and environment installation. |
+| [native.py](pruning/baselines/native.py) | Environment/version checks, command construction, source preparation and subprocess output capture. `NativeProblem`/`NativeMethod` adapt controlled native comparisons to the common runner. `run_paper` runs the paper protocol. Parsing/count helpers translate native perplexities, Berman curves and physical/logical denominators into results. `berman_command` handles that program's distinct CLI and evaluation hook. |
+| [native_eval.py](pruning/baselines/native_eval.py) | `saved_state`, `resized_model` and `load` reconstruct actual author checkpoint formats, including physically resized models. `counts` measures their coefficients; `main` evaluates common token windows and optionally profiles/saves the loaded model. |
+| [native_profile.py](pruning/baselines/native_profile.py) | Runs an author script while observing its final live model through the author's evaluation call, then checkpoints/profiles it. Needed for programs whose output alone does not preserve the executable model. |
+| [native_reference.py](pruning/baselines/native_reference.py) | `measure_reference` profiles the untouched pretrained model inside the same pinned environment; `main` exposes that operation to subprocess callers. |
+| [berman_loss.py](pruning/baselines/berman_loss.py) | Script-only wrapper around the author's evaluation callback. Adds per-example held-out losses, bare checkpoints and optional inference measurements at native evaluations. It executes the author's pruning entry point. |
+| [envs/](pruning/baselines/envs/) | Wanda/FLAP environment specifications. Remaining environment inventories and migration instructions live in `handoff/`. |
 
-## Current boundaries and remaining issues
+## Compatibility and configuration
 
-Discovery has one owner: `network.discover`. Pruning, evaluation-copy canonicalization and physical shrinking consume its groups. Pruning restricts discovery to its configured modules; inference sees the whole copy.
+| File/directory | What it implements internally |
+| --- | --- |
+| [compat/configuration.py](pruning/compat/configuration.py) | Argument/config aliases, rejection of retired execution behavior, and normalized views of saved configurations for comparison and plots. `execution_config` and `plot_config` deliberately serve different purposes: allowed current execution versus historical interpretation. |
+| [compat/results.py](pruning/compat/results.py) | Reads saved results and optional profile overlays; discovers settings/runs through Forge; separates historical grid generations; selects compatible curves and latest points; translates display labels and resource conventions. `saved_curve` checks scientific completeness. `result_payload` retains the marker needed by older launchers. |
+| [compat/pytorch.py](pruning/compat/pytorch.py) | `load_checkpoint` handles supported PyTorch loading signatures. `CheckpointUnpickler` translates archived class-module paths when loading old structure/sharing metadata. It does not rewrite checkpoints or recreate the former package hierarchy. |
+| [compat/attention.py](pruning/compat/attention.py) | Differences between supported Transformers versions: returned tuple length, uncached-inference checks and rotary-embedding calling conventions. Attention mathematics stays in the canonicalization/compaction modules. |
+| [compat/native/sitecustomize.py](pruning/compat/native/sitecustomize.py) | Loaded in pinned native subprocesses to adapt their old dataset-loading calls to pinned dataset sources. It is not a general application startup hook. |
+| [compat/conf/](pruning/compat/conf/) | Historical `singular`/`joint_submodular` and schedule preset aliases. No separate old algorithm implementation. |
+| [../conf/](conf/) | Hydra configuration only: root composition plus benchmark, branch, runtime, sampling, schedule, protocol, sharing, compaction and profiling groups. Native presets retain their program-specific settings. |
+| `__init__.py` files | Package markers/docstrings in `pruning`, `models`, `candidates`, `curvature`, `compaction`, `baselines`, `compat` and `compat/conf`; no registry, plugin discovery or hidden initialization. |
 
-Canonicalization has one execution path: `canonicalize` creates a `CanonicalState`, composes effects and applies structural cleanup. The resolver supplies uncertainty masks for planning; actual cleanup uses known values. Both use `Structure.apply` and the same fold/zero operations. `canonicalize_model` adapts module tensors to this engine one group at a time to bound temporary memory, then installs its result. Installation consumes an existing cleanup report without running another canonicalizer.
+`README.md` explains use; `AGENTS.md` records repository rules; `handoff/` records agreements and dated operational context. `sources/` preserves papers, project source notes and original code. `outputs/` holds external inputs and artifacts. Archives and saved runs are intentionally retained; their contents are not maintained framework code.
 
-The profiler records errors per representation attempt and proceeds to its next fallback. Failure records identify whether copying, canonicalization, compaction, verification, warmup or profiling failed.
+## Does all of this need to exist?
 
-**Execution policy remains limited.** CSR/dictionary choices primarily compare stored bytes. Per-parameter sharing can rebuild a dense matrix during every forward. Attention pads reduced dimensions for kernels and may split heads into several calls. Smaller storage can therefore add temporary memory and execution overhead.
+A component earns its place by implementing an agreed feature, protecting a concrete invariant or avoiding repeated work. Its current location is not a justification.
 
-**Elapsed speed is still unmeasured.** Resource evaluation records stored model bytes, peak tensor memory and matrix FLOPs. FLOPs omit lookup, scatter, padding and other overhead. These results do not establish deployment latency.
+**The small core is justified:** model/data access, curvature, candidate scoring, selection with one constraint ledger, compensation, one fixed-shape canonicalizer, physical inference compaction and evaluation. Structures and conditions are concrete tensor rules. The phase modules expose concrete operations and data; there is no plugin framework or general model IR.
 
-**Compaction has a defined scope.** It removes supported intermediate dimensions/heads and chooses weight storage, while retaining residual widths. It is not a general graph optimizer or rank-factor deployment compiler. The float64 equivalence recheck helps diagnose arithmetic roundoff, but cannot undo rounding already stored in transformed parameters.
+Sharing is an intentional project feature, alongside finite attention identities, embedding/head pruning, streamed factors, module curvature, validation/rollback and native baselines. Their implementation costs should be judged against those agreed requirements.
+
+The placement audit still identifies these pressure points:
+
+| Area | Assessment |
+| --- | --- |
+| Phase inputs | Candidate generation, scoring, ranking and compensation use captured tensors, geometry and explicit settings. Live model access and installation remain at the state/runner and inference boundaries. Shared tensor algebra is a dependency, not permission to call another phase or reach through its owner. |
+| Sampling policy | Adapters load explicitly requested calibration draws. The runner owns refresh counters, timing, curvature batches and checkpoint options. `prepare` only initializes data on first use. |
+| Ranking caches | `Remaining` holds queried costs/counts, `Ranking` holds candidate priorities and `Resolution` holds authoritative requirements. Heap versions discard stale priorities without sorting everything again. Cached proposals retain requirements and activity, not full canonicalized preview copies. These caches have real consumers, although their invalidation remains a maintenance hotspot. |
+| Candidate forms | Ordinary zero cuts are batched across many members; finite/equality rewrites are individual objects. Both feed the same requirements and canonicalization engine. Unifying storage could simplify ranking, but expanding ordinary cuts into Python objects would increase memory and lose batching. The streaming weight-only path likewise avoids a full selection snapshot. |
+| Candidate geometry | Definitions own requirements, matching views and canonicalization effects. All damage calculations live in scoring; shared numerical solves live under curvature. This keeps adding a candidate from introducing another pricing/selection path. |
+| Sharing execution | Equality scoring, persistent ties, logical counts and physical dictionaries are distinct responsibilities. Fine-grained global pair enumeration can be impractical. Scalar dictionary execution can reconstruct dense weights, so less stored memory does not guarantee faster execution or lower peak memory. |
+| Attention execution | Different score/value widths and uniform/constant heads require different execution. Supporting pinned Transformers versions adds API branches. This remains a specialized inference implementation. |
+| Resource verification | Output checks, memory attribution, alias accounting and recorded fallbacks protect resource comparisons. Matrix FLOPs do not measure latency. Generic rank-factor compaction and deployment autotuning are absent. |
+| Native environments/history | Adapters preserve incompatible author CLIs/checkpoints and historical experiments. They belong at entry/loading boundaries. Current ranking and cleanup do not contain historical method-name branches. |
+
+### What earns its place
+
+| Component | Why retain it |
+| --- | --- |
+| Phase records and entry points | `ParameterSnapshot` and `ScoredCandidates` make the scoring/selection boundary explicit without passing a live owner. `score`, `rank` and `compensate` remain useful operations even with one orchestrating caller. |
+| Batched structures and scalar thresholds | Arrays keep ordinary candidates cheap; finite rewrites carry individual requirements. The radix threshold and factor store support models whose scores/factors cannot all be concatenated in memory. These are execution requirements, not additional pruning methods. |
+| Equality classes and conservative cleanup state | Transitive requirements, conflicts, changed coordinates and unknown values need distinct bookkeeping. Removing it would miscount implied removals, restored coefficients or detached ties. |
+| Shared mathematical helpers | Schur complements, restricted inverse blocks, equality projection and subspace intersection are coherent calculations. Naming them keeps callers readable and provides one definition of each rule. |
+| Small framework/adapter methods | PyTorch calls `_apply`, `forward` and custom profiling hooks indirectly. The common runner calls model snapshot/loss/input methods. A source search showing few direct calls does not make these dead code. |
+| Sparse/shared storage owners | Shared buffer modules preserve aliases during device/dtype transfers. Their small classes own real storage; replacing them with independent tensor attributes could duplicate it. The vocabulary view owns no storage and remains a plain object. |
+| Verification and resource lifetime | Equivalence checks, precision rechecks and deterministic temporary-file cleanup protect concrete numerical and memory guarantees. These should not become generic fallback or workflow frameworks. |
+| Compatibility and native adapters | Existing experiments and pinned author environments require these translations. They remain outside current pruning algorithms. |
+
+Unsupported alternatives and unused state have no corresponding justification. Ranking should cache only quantities it consumes; previews should retain only data needed to select/apply requirements; solve-unit metadata should have one shape; and a named helper should not merely forward one call. Curvature copies without prepared inverses only provide products for residual refinement; they do not carry a second preconditioning path.
+
+The remaining complexity lies mainly in ranking invalidation, certified attention composition, physical attention execution and native artifact formats. Simplifying those requires replacing their mechanisms with equally complete rules, rather than deleting the supported behavior they implement.
