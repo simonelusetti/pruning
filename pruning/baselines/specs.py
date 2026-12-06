@@ -8,6 +8,35 @@ DATA_SOURCES = {
 }
 
 SPECS = {
+    "osscar": {
+        "url": "https://github.com/mazumder-lab/OSSCAR.git",
+        "commit": "0bd78871ac3730dbd31154620f0a2b759081d76f",
+        "paper": "OSSCAR: One-Shot Structured Pruning in Vision and Language Models with Combinatorial Optimization",
+        "script": "opt_prune.py",
+        "python": "outputs/envs/osscar/bin/python",
+        "model": "facebook/opt-1.3b",
+        "dataset": "c4_validation", "nsamples": 128, "seqlen": 2048, "seed": 0,
+        "calibration_split": "validation",
+        "data_url": "https://www.dropbox.com/scl/fi/6xg1voa7go9x2uds1y2mq/scd_data.zip?rlkey=8bwzshamiyvcvpd146ymkp0vc&dl=0",
+        "evaluation": {"datasets": ["wikitext2_test", "ptb_validation", "c4_validation"],
+                       "context": 2048, "c4_sequences": 256, "seed": 0},
+        "reference": "https://proceedings.mlr.press/v235/meng24a.html (Appendix B.1.2)",
+        "versions": {"torch": "2.0.0", "transformers": "4.35.2", "datasets": "2.15.0", "numpy": "1.24.3"},
+    },
+    "chita": {
+        "url": "https://github.com/mazumder-lab/CHITA.git",
+        "commit": "89c606d5d6e861952616254906b8f6885dffb5d7",
+        "paper": "Fast as CHITA: Neural Network Pruning with Combinatorial Optimization",
+        "script": "run_experiment.py",
+        "python": "outputs/envs/chita/bin/python",
+        "model": "MLPNet (784-40-20-10, no biases)",
+        "dataset": "mnist", "nsamples": 1000, "seed": 0,
+        "checkpoint": "checkpoints/mnist_25_epoch_93.97.ckpt",
+        "evaluation": {"datasets": ["mnist_test"], "examples": 10000, "metrics": ["accuracy"]},
+        "reference": "https://proceedings.mlr.press/v202/benbaki23a.html (Appendix B.1.1, Table 4)",
+        "versions": {"torch": "1.12.1", "torchvision": "0.13.1", "numba": "0.56.4",
+                     "numpy": "1.21.6", "scikit-learn": "1.0.2"},
+    },
     "sparsegpt": {
         "url": "https://github.com/IST-DASLab/sparsegpt.git",
         "commit": "147d2159dc4f3e9f73e47b32c04d7b3708f44436",

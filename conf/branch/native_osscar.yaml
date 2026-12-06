@@ -1,0 +1,9 @@
+name: native
+options:
+  program: osscar
+  allow_version_mismatch: false
+  local_search: false
+label: native_osscar
+execution: single_step
+sparsity: 0.5
+seed: 0

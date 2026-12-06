@@ -124,6 +124,8 @@ The quick benchmarks are **Berman / SimpleNN / MNIST** and **OPT-125M**. Larger 
 | Wanda | `llama_wanda` | LLaMA-7B |
 | FLAP | `llama_flap` | LLaMA-7B |
 | LLM-Pruner | `llama_llm_pruner` | LLaMA-7B |
+| OSSCAR | `opt_osscar` | OPT-1.3B |
+| CHITA++ | `mnist_chita` | Authors' MLPNet on MNIST |
 
 Select `branch=native_<method> protocol=paper` with `validation=false`. Baselines use only the authors' native evaluation; the additional common-runner evaluation mode is retired. Native language programs support single-step runs; native Berman also supports its iterative sweep. Baseline target arguments may describe a different sparsity denominator from measured total-model removal. The [baseline guide](pruning/baselines/README.md) records calibration, native metrics, pinned environments and reproduction limits.
 

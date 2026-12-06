@@ -13,6 +13,10 @@ from pruning.compat.configuration import comparable, compatible
 from pruning.compat.results import load_result, saved_curve
 from pruning.paths import ROOT, OUTPUTS
 
+BENCHMARKS = {'berman': (('berman', 'berman'),),
+              'opt': (('sparsegpt', 'opt'), ('slicegpt', 'opt_slicegpt')),
+              'mnist_chita': (('chita', 'mnist_chita'),), 'opt_osscar': (('osscar', 'opt_osscar'),)}
+
 
 def completed(runs=None):
     records = []
@@ -34,7 +38,7 @@ def completed(runs=None):
     return records
 
 
-def jobs(*, reuse=False):
+def jobs(*, reuse=False, benchmarks=('berman', 'opt'), native_only=False):
     previous = completed() if reuse else []
     pending, skipped = [], []
     common = ['protocol.save_model=true', 'profiling.enabled=true', 'sampling.refresh=fixed', 'validation=false']
@@ -47,11 +51,12 @@ def jobs(*, reuse=False):
             pending.append(dict(name=name, args=args, native=native, cpu=cpu,
                                 minimum=0 if cpu else 6144 if native else 12288,
                                 priority=0 if multi else 1, substeps=substeps, target=target))
-    for benchmark in ('berman', 'opt'):
-        for method in ('weights', 'both'):
+    for benchmark in benchmarks:
+        cpu = benchmark in {'berman', 'mnist_chita'}
+        for method in (() if native_only else ('weights', 'both')):
             args = [f'benchmark={benchmark}', 'branch=pruning', f'branch.candidates={method}', *common,
-                    f'branch.estimation.dtype={"float64" if benchmark == "berman" else "float32"}',
-                    f'runtime.device={"cpu" if benchmark == "berman" else "cuda:0"}']
+                    f'branch.estimation.dtype={"float64" if cpu else "float32"}',
+                    f'runtime.device={"cpu" if cpu else "cuda:0"}']
             if method == 'both':
                 args += ['branch.moduel_damage=constraint', 'branch.constraint_patterns=attention']
             for substeps in (1, 8):
@@ -64,19 +69,21 @@ def jobs(*, reuse=False):
                     for target in ([9] if multi else range(1, 10)):
                         add(f'{benchmark}/{method}/{mode}/{substeps}-substeps/{target * 10}%',
                             [*curve, f'schedule.target={target / 10:g}'], native=False,
-                            cpu=benchmark == 'berman', multi=multi, substeps=substeps, target=target)
-    for program, benchmark in (('berman', 'berman'), ('sparsegpt', 'opt'), ('slicegpt', 'opt_slicegpt')):
+                            cpu=cpu, multi=multi, substeps=substeps, target=target)
+    for program, benchmark in (entry for benchmark in benchmarks for entry in BENCHMARKS[benchmark]):
         for mode in (('multi_step', 'single_step') if program == 'berman' else ('single_step',)):
             multi = mode == 'multi_step'
-            for target in ([9] if multi else range(10)):
+            for target in ([9] if multi else range(1, 10) if program == 'chita' else range(10)):
                 args = [f'benchmark={benchmark}', f'branch=native_{program}', 'protocol=paper',
                         'protocol.save_model=true', 'profiling.enabled=true', 'validation=false',
                         f'schedule={mode}', f'schedule.target={target / 10:g}',
-                        f'runtime.device={"cpu" if program == "berman" else "cuda:0"}']
+                        f'runtime.device={"cpu" if program in {"berman", "chita"} else "cuda:0"}']
+                if program == 'chita':
+                    args += ['branch.options.base_level=0.1']
                 if multi:
                     args += ['schedule.step_size=0.1']
                 add(f'{benchmark}/native_{program}/{mode}/{target * 10}%', args,
-                    native=True, cpu=program == 'berman', multi=multi, target=target)
+                    native=True, cpu=program in {'berman', 'chita'}, multi=multi, target=target)
     return sorted(pending, key=lambda job: (job['priority'], job['name'].split('/')[0],
                                            not job['native'], job['substeps'], job['target'], job['name'])), skipped
 
@@ -85,8 +92,8 @@ def stamp(message):
     print(datetime.now(timezone.utc).isoformat(timespec='seconds'), message, flush=True)
 
 
-def run(mode, *, reuse=False, stop_file=None):
-    pending, skipped = jobs(reuse=reuse)
+def run(mode, *, reuse=False, stop_file=None, benchmarks=('berman', 'opt'), native_only=False):
+    pending, skipped = jobs(reuse=reuse, benchmarks=benchmarks, native_only=native_only)
     if mode == 'inventory':
         print(json.dumps({'missing': dict(Counter('/'.join(j['name'].split('/')[:2]) for j in pending)),
                           'total': len(pending), 'reused': len(skipped), 'reused_ours': [j for j in skipped if '/native_' not in j[0]]}, indent=2))
@@ -141,10 +148,13 @@ def run(mode, *, reuse=False, stop_file=None):
 
 if __name__ == '__main__':
     import argparse
-    parser = argparse.ArgumentParser(description='Authorized Berman/OPT 1/8-substep grid; fresh reruns by default.')
+    parser = argparse.ArgumentParser(description='1/8-substep comparison grids; fresh runs by default.')
     parser.add_argument('mode', nargs='?', default='inventory', choices=('inventory', 'all', 'cpu', 'gpu'))
     parser.add_argument('--reuse', action='store_true', help='Skip completed matching saved curves instead of rerunning')
+    parser.add_argument('--benchmarks', nargs='+', choices=tuple(BENCHMARKS), default=['berman', 'opt'])
+    parser.add_argument('--native-only', action='store_true', help='Run only the selected benchmarks\' native baselines')
     parser.add_argument('--stop-file', type=Path, default=OUTPUTS / 'sweep.stop',
                         help='If present, stop after the current experiment without launching another')
     args = parser.parse_args()
-    run(args.mode, reuse=args.reuse, stop_file=args.stop_file)
+    run(args.mode, reuse=args.reuse, stop_file=args.stop_file,
+        benchmarks=args.benchmarks, native_only=args.native_only)

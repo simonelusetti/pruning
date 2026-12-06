@@ -35,11 +35,13 @@ REPORTED = {"sparsegpt": "Perplexity: " + NUMBER,
 
 def package_versions(python: str):
     code = ("import importlib.metadata as m,json; out={}\n"
-            "for x in ['torch','transformers','datasets','accelerate','sentencepiece','safetensors','torchvision','nngeometry']:\n"
+            "for x in ['torch','transformers','datasets','accelerate','sentencepiece','safetensors','torchvision','nngeometry','numpy','numba','scikit-learn']:\n"
             " try: out[x]=m.version(x)\n except m.PackageNotFoundError: out[x]=None\n"
             "print(json.dumps(out))")
+    # Forge exports its sys.path; another Python version cannot use those standard-library paths.
     try:
-        return json.loads(subprocess.run([python, "-c", code], check=True, text=True, capture_output=True).stdout)
+        return json.loads(subprocess.run([python, "-c", code], check=True, text=True, capture_output=True,
+                                         env={key: value for key, value in os.environ.items() if key != "PYTHONPATH"}).stdout)
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
         return None
 
@@ -52,9 +54,23 @@ def version_mismatches(program: str, versions):
             if versions.get(name) is None or not versions[name].startswith(expected)]
 
 
-def build_command(program, python, repo, model, target, seed, output) -> list[str]:
+def build_command(program, python, repo, model, target, seed, output, options=None) -> list[str]:
     spec = SPECS[program]
+    options = options or {}
     script, nsamples = str(repo / spec["script"]), str(spec["nsamples"])
+    if program == "osscar":
+        return [python, script, model, "c4", str(target), "--algo", "OSSCAR_prune", "--seed", str(seed),
+                "--nsamples", nsamples, "--testnsamples", "256", "--update_iter", "10", "--update_iter2", "2",
+                "--lambda2", "0.01", "--fullseq", "--model_path", str(MODEL_CACHE),
+                "--data_path", str(BASELINE_CACHE / "osscar"), "--results_path", str(output.parent / "results"),
+                *(["--local_out", "--local_fc"] if options.get("local_search", False) else [])]
+    if program == "chita":
+        return [python, script, "--arch", "mlpnet", "--dset", "mnist", "--num_workers", "0",
+                "--test_batch_size", "500", "--fisher_subsample_size", nsamples, "--fisher_mini_bsz", "1",
+                "--num_stages", str(options["num_stages"]), "--num_iterations", str(options["num_iterations"]),
+                "--l2", str(options["l2"]), "--first_order_term", str(options["first_order_term"]),
+                "--base_level", str(options["base_level"]), "--sparsity_schedule", options["sparsity_schedule"],
+                "--sparsity", str(target), "--seed", str(seed), "--algo", "Active_IHTCDLS", "--block_size", "-1"]
     if program == "sparsegpt":
         return [python, script, model, "c4", "--seed", str(seed), "--nsamples", nsamples,
                 "--sparsity", str(target), "--percdamp", "0.01", "--blocksize", "128"]
@@ -81,7 +97,23 @@ def build_command(program, python, repo, model, target, seed, output) -> list[st
 
 def prepare_native(cfg, program):
     spec = SPECS[program]
-    if program != "berman":
+    if program == "chita":
+        options = cfg.branch.options
+        if (cfg.benchmark.name != "mnist_chita" or list(cfg.benchmark.hidden_sizes) != [40, 20] or
+                cfg.benchmark.bias or ROOT / cfg.benchmark.checkpoint != BASELINE_VENDOR / program / spec["checkpoint"]):
+            raise ValueError("Native CHITA requires benchmark=mnist_chita (the authors' MLPNet, not SimpleNN)")
+        if str(cfg.runtime.device) != "cpu" and not str(cfg.runtime.device).startswith("cuda"):
+            raise ValueError("Native CHITA requires runtime.device=cpu|cuda:N")
+        if (not isinstance(options.num_stages, int) or options.num_stages < 1 or
+                not isinstance(options.num_iterations, int) or options.num_iterations < 1 or
+                not math.isfinite(options.l2) or options.l2 <= 0 or
+                not isinstance(options.first_order_term, bool) or
+                options.sparsity_schedule not in {"exp", "linear", "const"} or
+                not 0 <= options.base_level <= 1 or
+                options.num_stages > 1 and options.base_level > cfg.schedule.target or cfg.schedule.target == 0):
+            raise ValueError("CHITA needs positive stages, iterations, ridge and target; base_level <= target; "
+                             "schedule=exp|linear|const. Its dense reference is recorded automatically.")
+    elif program != "berman":
         sampling = cfg.sampling
         if (cfg.benchmark.model != spec["model"] or sampling.dataset != spec["dataset"] or
                 sampling.calibration_sequences != spec["nsamples"] or sampling.context != spec["seqlen"]):
@@ -98,15 +130,17 @@ def prepare_native(cfg, program):
     mismatches = version_mismatches(program, versions)
     if mismatches and not cfg.branch.options.get("allow_version_mismatch", False):
         raise RuntimeError("native environment mismatch: " + "; ".join(mismatches))
-    paths = [str(COMPAT), str(repo / "src" if program == "slicegpt" else repo), str(ROOT)]
+    paths = [str(repo / "src" if program == "slicegpt" else repo), str(ROOT)]
+    if program != "chita":
+        paths.insert(0, str(COMPAT))
     env = os.environ.copy()
     env.update(PYTHONUNBUFFERED="1", OMP_NUM_THREADS=str(cfg.runtime.threads),
                CUDA_VISIBLE_DEVICES=(str(cfg.runtime.device).partition(":")[2] or "0")
                if str(cfg.runtime.device).startswith("cuda") else "",
                HF_HOME=str(BASELINE_CACHE), HF_DATASETS_CACHE=str(BASELINE_CACHE / "datasets"),
                TRANSFORMERS_CACHE=str(MODEL_CACHE), HUGGINGFACE_HUB_CACHE=str(MODEL_CACHE),
-               PRUNING_NATIVE_DATA_SOURCES=json.dumps(DATA_SOURCES),
-               PYTHONPATH=os.pathsep.join([*paths, *filter(None, [os.environ.get("PYTHONPATH")])]))
+               PRUNING_NATIVE_DATA_SOURCES=json.dumps(DATA_SOURCES), PRUNING_NATIVE_PROGRAM=program,
+               PYTHONPATH=os.pathsep.join(paths))
     if cfg.get("profiling", {}).get("enabled", False):
         env["PRUNING_INFERENCE"] = json.dumps({key: OmegaConf.to_container(cfg[key], resolve=True)
                                                for key in ("compaction", "profiling")})
@@ -115,9 +149,23 @@ def prepare_native(cfg, program):
     metadata = {"source_commit": head, "package_versions": versions, "version_mismatches": mismatches,
                 "paper": spec["paper"], "model": spec["model"], "paper_model": spec.get("paper_model", spec["model"]),
                 "calibration": {key: spec[key] for key in ("dataset", "nsamples", "seqlen") if key in spec}}
-    if program != "berman":
+    if program == "chita":
+        metadata["checkpoint_sha256"] = hashlib.sha256((repo / spec["checkpoint"]).read_bytes()).hexdigest()
+    elif program != "berman":
         metadata.update(data_sources=DATA_SOURCES,
                         dataset_compat_sha256=hashlib.sha256((COMPAT / "sitecustomize.py").read_bytes()).hexdigest())
+    if program == "osscar":
+        if not isinstance(cfg.branch.options.local_search, bool):
+            raise ValueError("OSSCAR local_search must be true or false")
+        data = BASELINE_CACHE / "osscar"
+        required = ("wikitext/wiki-train", "wikitext/wiki-test", "ptbtrain.json", "ptbval.json", "c4/c4-val")
+        missing = [name for name in required if not (data / name).exists()]
+        if missing:
+            raise FileNotFoundError(f"Missing OSSCAR's official cached inputs under {data}: {missing}; "
+                                    "see pruning/baselines/README.md")
+        metadata["calibration"]["split"] = spec["calibration_split"]
+        metadata["data_sources"] = {"authors_archive": spec["data_url"]}
+        metadata["native_data_path"] = str(data)
     return repo, python, env, metadata
 
 
@@ -138,10 +186,11 @@ def perplexities(program, text):
         found = re.findall(r"(?ms)^(wikitext2|ptb|c4)\s*$.*?^Perplexity:\s*" + NUMBER, text)
         result = {dataset: float(value) for dataset, value in found}
         expected = {"wikitext2", "ptb", "c4"}
-    elif program == "llm_pruner":
-        found = re.findall(r"PPL after pruning:\s*(\{[^\n]+\})", text)
+    elif program in {"llm_pruner", "osscar"}:
+        prefix = "PPL after pruning:" if program == "llm_pruner" else "Results:"
+        found = re.findall(re.escape(prefix) + r"\s*(\{[^\n]+\})", text)
         result = ast.literal_eval(found[-1]) if found else {}
-        expected = {"wikitext2", "ptb"}
+        expected = {"wikitext2", "ptb", "c4"} if program == "osscar" else {"wikitext2", "ptb"}
     else:
         found = re.findall(REPORTED[program], text)
         result = {"wikitext2": float(found[-1])} if found else {}
@@ -235,16 +284,29 @@ def run_paper(cfg, run):
     spec = SPECS[program]
     seed = spec["seed"] if cfg.protocol.seed is None else cfg.protocol.seed
     env.update(FDIST_SEED=str(seed), FDIST_WORKERS="1")
+    label = f"native_{program} · paper"
+    if program in {"osscar", "chita"}:
+        label += " · " + " · ".join(f"{key.replace('_', ' ')}={value}" for key, value in cfg.branch.options.items()
+                                    if key not in {"program", "allow_version_mismatch"})
     recorder = Recorder(run, {**metadata, "benchmark": cfg.benchmark.name, "method": program,
-                             "label": f"native_{program} · paper",
+                             "label": label,
                              "protocol": {"mode": "paper", "seed": seed, "save_model": cfg.protocol.save_model,
                                           "reference": spec["reference"],
                                           "evaluation": spec["evaluation"]}, "recovery": spec.get("recovery", "none")})
+    recorder.result["native_options"] = OmegaConf.to_container(cfg.branch.options, resolve=True)
     directory = run.path / "native"
     directory.mkdir()
+    env.update(PRUNING_NATIVE_OUTPUT=str(directory), PRUNING_CHECKPOINT_TARGET=str(cfg.schedule.target))
+    if program == "chita":
+        from pruning.models.mnist import test_splits
+        indices = directory / "reporting_indices.json"
+        reporting = test_splits(cfg.benchmark, 10_000)["reporting"].tolist()
+        indices.write_text(json.dumps(reporting))
+        env["PRUNING_REPORTING_INDICES"] = str(indices)
+        recorder.result["reporting"] = {"dataset": "MNIST", "count": len(reporting),
+                                        "split_seed": cfg.benchmark.validation_split_seed}
     if cfg.protocol.save_model:
-        env.update(PRUNING_CHECKPOINT_DIR=str(run.path / "checkpoints"),
-                   PRUNING_CHECKPOINT_TARGET=str(cfg.schedule.target))
+        env["PRUNING_CHECKPOINT_DIR"] = str(run.path / "checkpoints")
     with recorder.step(0, cfg.schedule.target) as record:
         if program == "berman":
             command, checksum = berman_command(cfg, repo, python, directory / "results")
@@ -252,8 +314,8 @@ def run_paper(cfg, run):
             record["scheme"] = cfg.branch.options.scheme
         else:
             command = build_command(program, python, repo, spec["model"], cfg.schedule.target, seed,
-                                    directory / "model")
-            if "PRUNING_INFERENCE" in env:
+                                    directory / "model", cfg.branch.options)
+            if "PRUNING_INFERENCE" in env and program != "chita":
                 from pruning.data import wikitext_test_tokens
                 tokenizer = AutoTokenizer.from_pretrained(spec["model"], cache_dir=MODEL_CACHE,
                                                           use_fast=cfg.benchmark.get("tokenizer_fast", False))
@@ -265,7 +327,7 @@ def run_paper(cfg, run):
                            PRUNING_INFERENCE_OUTPUT=str(directory / "inference.json"),
                            PRUNING_REFERENCE_MODEL=spec["model"],
                            PRUNING_REFERENCE_OUTPUT=str(directory / "bare_inference.json"))
-            if "PRUNING_INFERENCE" in env or cfg.protocol.save_model:
+            if "PRUNING_INFERENCE" in env or cfg.protocol.save_model or program in {"osscar", "chita"}:
                 command = [command[0], str(Path(__file__).with_name("native_profile.py")), program, *command[1:]]
         record.update(command=command, stdout=str(directory / "stdout.log"))
         recorder.write()
@@ -285,12 +347,25 @@ def run_paper(cfg, run):
                 if cfg.protocol.save_model:
                     row["model_artifact"] = f"checkpoints/point_{row['step'] + 1:06d}.pt"
                 recorder.record(row)
+        elif program == "chita":
+            observed = json.loads((directory / "mnist.json").read_text())
+            files = list((directory / "results").rglob("data*.csv"))
+            if len(files) != 1:
+                raise RuntimeError(f"Expected one native CHITA result, found {len(files)}")
+            record.update(native_result=str(files[0]), metrics=json.loads(files[0].read_text()))
+            for row in observed:
+                recorder.record(row)
+            metrics = {"accuracy": observed[-1]["native_accuracy"], "loss": observed[-1]["heldout_loss"]}
         else:
             record["perplexity"] = perplexities(program, (directory / "stdout.log").read_text())
             metrics = {f"ppl_{dataset}": value for dataset, value in record["perplexity"].items()}
             text = (directory / "stdout.log").read_text()
-            row = perplexity_row(cfg.schedule.target, record["perplexity"],
-                                 total_removed(program, spec["model"], cfg.schedule.target, text))
+            if program == "osscar":
+                record["removal"] = json.loads((directory / "removal.json").read_text())
+                removed = record["removal"]["model_removed_fraction"]
+            else:
+                removed = total_removed(program, spec["model"], cfg.schedule.target, text)
+            row = perplexity_row(cfg.schedule.target, record["perplexity"], removed)
             if (directory / "inference.json").exists():
                 row["inference"] = json.loads((directory / "inference.json").read_text())
             if (directory / "bare_inference.json").exists():

@@ -1,0 +1,9 @@
+defaults:
+- berman
+- _self_
+name: mnist_chita
+setting: MLPNet · MNIST
+hidden_sizes: [40, 20]
+bias: false
+checkpoint: outputs/vendor/native_baselines/chita/checkpoints/mnist_25_epoch_93.97.ckpt
+fisher_n: 1000

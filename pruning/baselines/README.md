@@ -9,6 +9,8 @@ forge run benchmark=berman branch=native_berman protocol=paper runtime.device=cu
 forge run benchmark=llama_wanda branch=native_wanda protocol=paper runtime.device=cuda:0
 forge run benchmark=llama_flap branch=native_flap protocol=paper runtime.device=cuda:0
 forge run benchmark=llama_llm_pruner branch=native_llm_pruner protocol=paper runtime.device=cuda:0
+forge run benchmark=opt_osscar branch=native_osscar protocol=paper runtime.device=cuda:0
+forge run benchmark=mnist_chita branch=native_chita protocol=paper runtime.device=cpu
 ```
 
 Native runs use the shared schedule configuration and scientific result recorder; Forge manages run lifecycle, while retaining native metrics instead of our loss-window evaluation. Their `result.json` records the command, source revision, package versions and native metrics; the schedule is in Forge's config snapshot; output stays under `native/`. Curves share plots with our methods on the same model/evaluation setting. `protocol.seed` overrides the native seed. `schedule.target` replaces `protocol.targets`; each independent target is a separate experiment. Berman's `branch.options.scheme` replaces `protocol.schemes`. Historical results retain their original configs.
@@ -25,6 +27,8 @@ A baseline is a published method together with the model and data it was publish
 | Berman Fisher distance | SimpleNN; MNIST; complete 10,000-example test split | `native_berman` (paper mode) | `berman` |
 | SliceGPT | OPT-125M; WikiText2 1024×2048 (paper Table 1); WikiText2 test, 2048-token windows | `native_slicegpt` | `opt_slicegpt` |
 | LLM-Pruner | LLaMA-7B; BookCorpus 10×64; WikiText2 and PTB test, 128-token windows; block-wise Taylor on layers 4–29 | `native_llm_pruner` | `llama_llm_pruner` |
+| OSSCAR | OPT-1.3B; native cached C4 validation 128×2048; WikiText2 test, PTB validation and 256 C4 validation windows | `native_osscar` | `opt_osscar` |
+| CHITA++ | Bias-free MLPNet, 784–40–20–10; bundled MNIST checkpoint; 1,000 single-example gradients per stage; complete MNIST test accuracy | `native_chita` | `mnist_chita` |
 | Kwon et al. 2022 | Fine-tuned BERT-base / DistilBERT; GLUE and SQuAD | not available: the authors' fine-tuned checkpoints (Google Drive) return 404 | — |
 
 Baseline presets default to single-step mode: 50% for SparseGPT, Wanda and Berman; 20% for FLAP; 25% for SliceGPT and LLM-Pruner. Native targets retain the authors' argument units: LLM-Pruner's 25% group-pruning argument removes about 20% of model parameters, and SliceGPT's argument is the sliced embedding fraction. These are not interchangeable with measured model-wide parameter removal.
@@ -58,3 +62,41 @@ forge run benchmark=opt_slicegpt branch=native_slicegpt protocol=paper runtime.d
 `specs.py` pins each program's commit, environment, dependency versions, and model and calibration settings; a `native_*` branch refuses a mismatched benchmark. Repositories live in `outputs/vendor/native_baselines/` and environments in `outputs/envs/`: `published_llm` (SparseGPT, Wanda, FLAP; Python 3.9, plus `safetensors` 0.3.3 so the pinned Transformers loads the mirror's safetensors weights), `slicegpt` (Python 3.11; its `pyproject.toml` pins transformers 4.41.0 and datasets 2.18.0 and requires torch ≥ 2.10, which resolved to 2.15; its script also imports `wandb`), and `llm_pruner` (unpinned upstream; Python 3.9 with torch 1.13.1, transformers 4.28.1, datasets 2.11.0, and accelerate 0.18.0, contemporary with its code). SparseGPT's compatible launcher environment uses Transformers 4.28 rather than the original repository's tested 4.21.2. Berman uses the project environment. `runtime.python` overrides the interpreter. Native language programs require CUDA; Berman also supports CPU.
 
 Native language programs load [`../compat/native/sitecustomize.py`](../compat/native/sitecustomize.py). It selects the exact WikiText-2 raw parquet files, since legacy dataset libraries can silently combine Hub configurations and select WikiText-103 instead. PTB and BookCorpus loading scripts are pinned to recorded Hub revisions. For C4's explicit single-shard requests, the shim skips the metadata split-count check. Corpus contents, tokenization and sampling remain the authors' choices. Paper results record the dataset revisions and shim hash. Models use the shared `outputs/cache/huggingface/hub` cache.
+
+## OSSCAR and CHITA++
+
+These launch the pinned authors' entry points, not local solver implementations. They use independent single-step runs; CHITA++'s 15 internal stages belong to its own algorithm. Neither method is added to the experiment grid automatically.
+
+Source and environment setup are separate from running experiments:
+
+```bash
+python -m pruning.baselines.bootstrap osscar chita
+conda env create --prefix "$PWD/outputs/envs/osscar" --file pruning/baselines/envs/osscar.yml
+conda env create --prefix "$PWD/outputs/envs/chita" --file pruning/baselines/envs/chita.yml
+```
+
+The environment files use the authors' core dependency versions on Python 3.9. OSSCAR additionally pins compatible Arrow and Hub clients for the legacy dataset library.
+
+**OSSCAR:** the preset uses OPT-1.3B, the smallest OPT model in the paper's main experiments. The repository's OPT-125M example is a different setting and is not substituted to fit this machine. The command keeps sequential dense-reference reconstruction (`--fullseq`), groups of 10 MLP channels or 2 heads per pruning update, and ridge 0.01. The paper's Appendix B.1.2 uses deletion-only updates; optional subsequent swaps are available through `branch.options.local_search=true`, which passes the authors' `--local_out --local_fc` flags. The extra search is not part of the default preset.
+
+Upstream expects pre-existing local inputs. Extract the [authors' dataset archive](https://www.dropbox.com/scl/fi/6xg1voa7go9x2uds1y2mq/scd_data.zip?rlkey=8bwzshamiyvcvpd146ymkp0vc&dl=0) so these paths exist under `outputs/cache/native_baselines/osscar/`:
+
+```text
+wikitext/wiki-train/
+wikitext/wiki-test/
+ptbtrain.json
+ptbval.json
+c4/c4-val/
+```
+
+Cache the model and slow tokenizer in `outputs/cache/huggingface/hub/` before launching: upstream loads them with `local_files_only=true`. The compatibility shim redirects only the tokenizer's cache directory to that shared cache. It does not replace the authors' loader or sampler. In this pinned source, `get_loaders('c4')` calls `get_c4_val`, so calibration uses C4 **validation**, and PTB evaluation uses **validation**, despite broader train/test descriptions in the paper. These facts and the archive URL are recorded; the archive's contents are not claimed to match our other C4 calibration presets. Native perplexities for all three datasets and the native result file remain under `native/`.
+
+OSSCAR's requested ratio applies separately to attention heads and MLP channels, with rounding to whole groups. Plots use measured zero weights in the actual output projections and `fc2`, divided by all unique model parameters. This is conservative: it does not credit upstream coefficients that only become redundant during inference canonicalization. Compaction and resource measurements still use the common inference pipeline. The untouched original model supplies the resource reference.
+
+**CHITA++:** uses the authors' `Active_IHTCDLS` solver and multi-stage driver, without fine-tuning or block approximation. Its 15-stage default and 1,000 gradients of batch size one follow Appendix B.1.1 and Table 4. The preset selects 500 iterations, ridge 0.001, a scaled first-order term, and the exponential schedule starting at 20%. The paper reports the best accuracy over a ridge/iteration search; this fixed preset is **untuned**, not a reproduction of those best-over-search numbers. Change `branch.options.l2`, `num_iterations`, `first_order_term`, `base_level` or `sparsity_schedule` explicitly when defining a later experiment. `num_stages=1` selects single-stage CHITA. The positive target must be at least `base_level` for multi-stage pruning; the dense point is saved automatically, so a separate target-zero run is unnecessary.
+
+The bundled checkpoint is pinned with the source and its checksum is recorded. Native MNIST downloads go to `outputs/cache/native_baselines/chita/`; native result files are isolated inside each run. After the native program finishes, the observer removes leftover FLOP-reporting hooks, saves the dense and final bare models, and adds cross-entropy on the same deterministic reporting indices used by our MNIST adapter. Native full-test accuracy and stage records are retained separately. Profiling and model saving can each be disabled independently.
+
+Our internal method can also use `benchmark=mnist_chita`: it loads the same weights and dimensions through the existing MNIST adapter, representing the same categorical distribution with logits. It needs that benchmark's cached MNIST gzip files. It remains a separate setting from Berman's wider SimpleNN. Native CHITA supports CPU or CUDA; native OSSCAR requires CUDA. No solver run or new experiment is performed by source bootstrap or environment setup.
+
+Select the new comparisons explicitly with `python -m pruning.sweeps inventory --benchmarks mnist_chita opt_osscar`; the default Berman/OPT grid stays unchanged. Execution uses the same weights/both, 1/8-substep and single/multi-step combinations. CHITA's comparison curve uses `base_level=0.1` consistently for its nine positive targets; every native run already includes its dense point. `--native-only` excludes internal runs when needed. The `opt_osscar` sampling preset reads the authors' cached C4 validation split for our method too, using the same window sampler and seed. Memory availability must be checked before launching the OPT-1.3B internal grid; global factors and selection state can exceed a 32 GiB GPU.

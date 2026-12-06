@@ -4,7 +4,7 @@ import struct
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
-from pruning.paths import BASELINE_CACHE, CHECKPOINTS
+from pruning.paths import BASELINE_CACHE, CHECKPOINTS, ROOT
 from pruning.models.base import TorchProblem
 from pruning.evaluation import classification_metrics, supervised_losses, tensor_batches
 DATA = BASELINE_CACHE / "berman/mnist"
@@ -12,11 +12,12 @@ CHECKPOINT = CHECKPOINTS / "berman/simplenn_mnist_official.pt"
 
 
 class SimpleNN(nn.Module):
-    def __init__(self):
+    def __init__(self, hidden_sizes=(64, 64), bias=True):
         super().__init__()
+        first, second = hidden_sizes
         self.net = nn.Sequential(
-            nn.Linear(784, 64), nn.ReLU(), nn.Linear(64, 64), nn.ReLU(),
-            nn.Linear(64, 10))
+            nn.Linear(784, first, bias=bias), nn.ReLU(), nn.Linear(first, second, bias=bias), nn.ReLU(),
+            nn.Linear(second, 10, bias=bias))
 
     def forward(self, x):
         return self.net(x.flatten(1))
@@ -49,13 +50,20 @@ class MnistProblem(TorchProblem):
     def __init__(self, benchmark, *, device, likelihood="auto", variance=1.):
         self.benchmark, self.likelihood, self.variance = benchmark, likelihood, variance
         self.device = torch.device(device)
-        net = SimpleNN().to(self.device)
-        net.load_state_dict(torch.load(CHECKPOINT, map_location=self.device, weights_only=True))
+        net = SimpleNN(benchmark.get("hidden_sizes", (64, 64)), benchmark.get("bias", True)).to(self.device)
+        if benchmark.name == "mnist_chita":
+            checkpoint = torch.load(ROOT / benchmark.checkpoint, map_location=self.device, weights_only=False)
+            state = {f"net.{2 * index}.weight": checkpoint["model_state_dict"][f"module.fc{index + 1}._layer.weight"]
+                     for index in range(3)}
+        else:
+            state = torch.load(CHECKPOINT, map_location=self.device, weights_only=True)
+        net.load_state_dict(state)
         super().__init__(net.eval().requires_grad_(False))
-        self.train = (_idx(DATA / "train-images-idx3-ubyte.gz", True),
-                      _idx(DATA / "train-labels-idx1-ubyte.gz", False))
-        test = (_idx(DATA / "t10k-images-idx3-ubyte.gz", True),
-                _idx(DATA / "t10k-labels-idx1-ubyte.gz", False))
+        data = BASELINE_CACHE / "chita/MNIST/raw" if benchmark.name == "mnist_chita" else DATA
+        self.train = (_idx(data / "train-images-idx3-ubyte.gz", True),
+                      _idx(data / "train-labels-idx1-ubyte.gz", False))
+        test = (_idx(data / "t10k-images-idx3-ubyte.gz", True),
+                _idx(data / "t10k-labels-idx1-ubyte.gz", False))
         self.splits = {name: tensor_batches((test[0][ids], test[1][ids]), benchmark.batch_size)
                        for name, ids in test_splits(benchmark, len(test[0])).items()}
         self.total = sum(value.numel() for value in self.model.parameters())

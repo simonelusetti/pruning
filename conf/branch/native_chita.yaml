@@ -1,0 +1,14 @@
+name: native
+options:
+  program: chita
+  allow_version_mismatch: false
+  num_stages: 15
+  num_iterations: 500
+  l2: 0.001
+  first_order_term: true
+  base_level: 0.2
+  sparsity_schedule: exp
+label: native_chita
+execution: single_step
+sparsity: 0.5
+seed: 0

@@ -3,7 +3,7 @@ import random
 from functools import lru_cache
 from pathlib import Path
 import torch
-from datasets import Dataset, DownloadConfig, DownloadManager, concatenate_datasets, load_dataset
+from datasets import Dataset, DownloadConfig, DownloadManager, concatenate_datasets, load_dataset, load_from_disk
 from pruning.paths import BASELINE_CACHE
 DATASET_CACHE = BASELINE_CACHE / "datasets"
 EVALUATION_CACHE = BASELINE_CACHE / "evaluation"
@@ -44,7 +44,8 @@ def calibration_tokens(tokenizer, dataset: str, nsamples: int, seqlen: int,
         return [encoded[:, (i := rng.randint(0, encoded.shape[1] - seqlen - 1)):i + seqlen]
                 for _ in range(nsamples)]
 
-    ds = bookcorpus_training_data() if dataset == "bookcorpus" else c4_training_data()
+    ds = (load_from_disk(str(BASELINE_CACHE / "osscar/c4/c4-val")) if dataset == "c4_validation" else
+          bookcorpus_training_data() if dataset == "bookcorpus" else c4_training_data())
     rng = random.Random(seed)
     samples = []
     byte_limit = (seqlen - tokenizer.num_special_tokens_to_add(pair=False)

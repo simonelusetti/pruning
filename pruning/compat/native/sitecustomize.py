@@ -32,3 +32,14 @@ def load_dataset(path, *args, **kwargs):
 
 
 datasets.load_dataset = load_dataset
+
+if os.environ.get("PRUNING_NATIVE_PROGRAM") == "osscar":
+    from transformers import AutoTokenizer
+    _load_tokenizer = AutoTokenizer.from_pretrained
+
+    @functools.wraps(_load_tokenizer)
+    def load_tokenizer(*args, **kwargs):
+        kwargs["cache_dir"] = os.environ["TRANSFORMERS_CACHE"]
+        return _load_tokenizer(*args, **kwargs)
+
+    AutoTokenizer.from_pretrained = load_tokenizer

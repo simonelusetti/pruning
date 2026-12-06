@@ -1,0 +1,14 @@
+name: chita-native
+channels:
+  - pytorch
+  - conda-forge
+dependencies:
+  - python=3.9
+  - pytorch=1.12.1
+  - torchvision=0.13.1
+  - cudatoolkit=11.3
+  - pip
+  - pip:
+      - numba==0.56.4
+      - numpy==1.21.6
+      - scikit-learn==1.0.2

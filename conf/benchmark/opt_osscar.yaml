@@ -1,0 +1,7 @@
+defaults:
+- opt
+- override /sampling@_global_.sampling: osscar
+- _self_
+name: opt_osscar
+model: facebook/opt-1.3b
+max_layers: 24

@@ -84,7 +84,7 @@ def grid_generation(config, result):
         return None
     if branch.name == "joint_submodular" and branch.get("moduel_damage") not in {"sum", "constraint"}:
         return None
-    if (substeps in {1, 8} and result.get("experiment_generation") == "attention-constraints-v1" and
+    if (substeps in {1, 8} and result.get("experiment_generation") in {"attention-constraints-v1", "constraint-resolution-v1"} and
             branch.scope == "global" and not branch.get("module_curvature", False) and
             branch.get("affine", True) and branch.get("embedding_head", False) and
             (branch.name == "singular" or result.get("bias_bookkeeping") == "folded-v1")):
@@ -129,6 +129,8 @@ def load_runs(store: Path, setting: str, *, include_running=False, generation=No
                 name = name.replace(" · affine", "")
             if result.get("bias_bookkeeping") == "folded-v1":
                 name += " · net folding gains"
+            if result.get("resolution_implementation") == "original-coordinates-v1":
+                name += " · original-coordinate resolution"
             if branch.name == "native":
                 name += (f" · multi-step {100 * schedule['step_size']:g}% to {100 * schedule['target']:g}%"
                          if schedule.get("mode") == "multi_step" else " · single-step")
@@ -139,7 +141,7 @@ def load_runs(store: Path, setting: str, *, include_running=False, generation=No
                 name += f" · {sample.dataset} {sample.calibration_sequences}×{sample.context} calibration"
             if schedule.get("mode", "single_step") == "single_step":
                 config = comparable(run.experiment.config, resources=True, ignore=("schedule.target",))
-                native_language = branch.name == "native" and branch.options.program != "berman"
+                native_language = branch.name == "native" and cfg.benchmark.family in {"opt", "llama"}
                 dense = result.get("bare_inference") if native_language else next(
                     (row["inference"] for row in result["curve"] if row.get("target_sparsity") == 0
                      and row.get("inference", {}).get("status") == "ok"), None)
@@ -251,6 +253,9 @@ def legend_settings(names, runs):
             fields.update(calibration_dataset=f"{sample.dataset} calibration",
                           calibration_sequences=f"{sample.calibration_sequences} calibration sequences",
                           calibration_context=f"{sample.context} calibration context")
+        if branch.name == "native" and options.get("program") in {"chita", "osscar"}:
+            fields.update({f"native_{key}": f"{key.replace('_', ' ')}={value}" for key, value in options.items()
+                           if key not in {"program", "allow_version_mismatch"}})
         configurations[name] = fields
     keys = dict.fromkeys(key for fields in configurations.values() for key in fields)
     varying = {key for key in keys if len({fields.get(key) for fields in configurations.values()

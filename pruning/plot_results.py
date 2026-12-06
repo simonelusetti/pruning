@@ -23,7 +23,7 @@ from pruning.compat.results import legend_settings, memory_basis, model_removed
 
 
 FAMILIES = ("weights", "both", "structure", "sparsegpt", "wanda", "flap", "berman",
-            "slicegpt", "llm_pruner", "reference")
+            "slicegpt", "llm_pruner", "osscar", "chita", "reference")
 VARIANTS = {"cold": ["#0072b2", "#6656b7", "#009aa6", "#47a5db", "#293f75", "#7a8cda", "#006b65", "#5b7790"],
             "warm": ["#d55e00", "#b22222", "#c58d00", "#ee8646", "#86502d", "#de5a42", "#a65b00", "#bc704a"],
             "neutral": ["#111111", "#737373", "#454545", "#999999"]}

@@ -1,0 +1,16 @@
+name: osscar-native
+channels:
+  - pytorch
+  - nvidia
+  - conda-forge
+dependencies:
+  - python=3.9
+  - pytorch=2.0.0
+  - pytorch-cuda=11.7
+  - pip
+  - pip:
+      - transformers==4.35.2
+      - datasets==2.15.0
+      - numpy==1.24.3
+      - pyarrow==14.0.2
+      - huggingface-hub==0.19.4
