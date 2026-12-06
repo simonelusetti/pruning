@@ -1,3 +1,0 @@
-# Compatibility alias for archived commands; use schedule=single_step.
-defaults:
-- single_step

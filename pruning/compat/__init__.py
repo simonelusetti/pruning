@@ -1,1 +1,1 @@
-"""Archived experiment readers and legacy command translation; no pruning algorithms."""
+"""Calling conventions required by supported Transformers and native baseline environments."""

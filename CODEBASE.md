@@ -40,7 +40,7 @@ pruning/
 │   └── sharing.py          dictionary storage and execution
 ├── models/                 model adapters and shared discovery
 ├── baselines/              pinned author-program adapters
-├── compat/                 historical formats and library differences
+├── compat/                 supported library and native calling conventions
 └── data/results/checkpoint/plot/sweep utilities listed below
 ```
 
@@ -93,12 +93,12 @@ Canonicalization has explicit timing: extended attention preparation before a st
 
 | File | What it implements internally |
 | --- | --- |
-| [../train.py](train.py) | Hydra/Forge entry point: translates accepted legacy arguments, starts a Forge run, calls the runner and finishes the run. The completion hook uses the active Python environment for plotting. |
+| [../train.py](train.py) | Hydra/Forge entry point: accepts current configuration names, starts a Forge run, calls the runner and finishes the run. The completion hook uses the active Python environment for plotting. |
 | [runner.py](pruning/runner.py) | `validate`/`validate_pruning` check settings. `run_experiment` dispatches native baselines to their native runner; otherwise it creates internal adapters/methods and records scientific metadata. `label` formats internal descriptions. `Pruner` owns the step loop directly: solve-unit scheduling, factor preparation, quotas, calibration refresh and scoring → ranking → compensation → canonicalization → installation. A plain dictionary holds factors/scores for the current curvature scope on the model device. `targets` expands schedules. `run_path` evaluates step 0 and every later step, owns acceptance and rollback on rejection or exception, records held-out metrics at every point and requests bare checkpoints. Forge owns run status. |
-| [results.py](pruning/results.py) | `Recorder` atomically writes `result.json`, records evaluated points and in-step progress, logs finite scalars through Forge and links checkpoints. Its step context records failures; it does not restore models. `scalar_metrics` selects numeric logs. This records scientific state rather than implementing a second run manager. |
-| [checkpoints.py](pruning/checkpoints.py) | `save_model` atomically saves a bare model, structure metadata and point metadata. Kept independent of Forge so native subprocesses can save the same artifact format. |
+| [results.py](pruning/results.py) | `Recorder` atomically writes `result.json`, records evaluated points/progress/failures, logs finite scalars through Forge and links checkpoints. Readers discover maintained runs through Forge, overlay saved resource profiles, and assemble matching comparison curves. `comparable` compares saved scientific settings without project-format translation; `saved_curve` checks completeness. CHITA tuning selects minimum validation loss per target. `legend_settings` shows varying settings. Forge owns run status; the runner owns rollback. |
+| [checkpoints.py](pruning/checkpoints.py) | `save_model` atomically saves a bare model, structure metadata and point metadata. `load_checkpoint` handles the PyTorch loading signatures used by maintained native environments. Kept independent of Forge so native subprocesses share the artifact format. |
 | [paths.py](pruning/paths.py) | Central repository, output, cache, checkpoint and vendor locations. No execution logic. |
-| [plot_results.py](pruning/plot_results.py) | Plot command and renderer together. `main` selects saved settings/generations and serializes refreshes. `plot` renders loss versus removal, peak memory or matrix operations, requiring compatible measurement policies and marking fallback points. `family`, `setting`, `ordered` and `styles` organize labels and colors. Plotting only reads saved experiments. |
+| [plot_results.py](pruning/plot_results.py) | Plot command and renderer together. `main` selects saved settings and serializes refreshes. `plot` renders loss versus removal, peak memory or matrix operations, requiring compatible measurement policies and marking fallback points. `family`, `setting`, `ordered` and `styles` organize labels and colors. Plotting only reads saved experiments. |
 | [reprofile.py](pruning/reprofile.py) | `measure` loads a saved bare checkpoint in the appropriate environment and calls the resource pipeline. `main` selects runs, measures points and untouched references, writes versioned profile overlays and redraws plots. It does not prune again or overwrite source results. |
 | [sweeps.py](pruning/sweeps.py) | `jobs` describes comparison grids for selected benchmarks, plus the explicit CHITA ridge/iteration sweep. `completed` checks saved curves/checkpoints through Forge artifacts. `run` either inventories jobs or submits them with `forge.grid(..., subprocess=True)`, applying resource thresholds, priorities and the stop file. `stamp` timestamps queue messages. Execution is explicit; default inventory launches nothing. |
 
@@ -116,18 +116,14 @@ These files run pinned author programs; they do not contain alternative internal
 | [berman_loss.py](pruning/baselines/berman_loss.py) | Script-only wrapper around the author's evaluation callback. Adds per-example held-out losses, bare checkpoints and optional inference measurements at native evaluations. It executes the author's pruning entry point. |
 | [envs/](pruning/baselines/envs/) | Wanda, FLAP, OSSCAR and CHITA environment specifications. Remaining environment inventories and migration instructions live in `handoff/`. |
 
-## Compatibility and configuration
+## Dependency support and configuration
 
 | File/directory | What it implements internally |
 | --- | --- |
-| [compat/configuration.py](pruning/compat/configuration.py) | Argument/config aliases, rejection of retired execution behavior, and normalized views of saved configurations for comparison and plots. `execution_config` and `plot_config` deliberately serve different purposes: allowed current execution versus historical interpretation. |
-| [compat/results.py](pruning/compat/results.py) | Reads saved results and optional profile overlays; discovers settings/runs through Forge; separates historical grid generations; selects compatible curves and latest points. CHITA tuning trials form a separate curve using minimum validation loss per target, allowing ridge and iterations to vary. Translates display labels and resource conventions. `saved_curve` checks scientific completeness. `result_payload` retains the marker needed by older launchers. |
-| [compat/pytorch.py](pruning/compat/pytorch.py) | `load_checkpoint` handles supported PyTorch loading signatures. `CheckpointUnpickler` translates archived class-module paths when loading old structure/sharing metadata. It does not rewrite checkpoints or recreate the former package hierarchy. |
 | [compat/attention.py](pruning/compat/attention.py) | Differences between supported Transformers versions: returned tuple length, uncached-inference checks and rotary-embedding calling conventions. Attention mathematics stays in the canonicalization/compaction modules. |
 | [compat/native/sitecustomize.py](pruning/compat/native/sitecustomize.py) | Loaded in pinned native subprocesses to adapt their old dataset-loading calls to pinned dataset sources. It is not a general application startup hook. |
-| [compat/conf/](pruning/compat/conf/) | Historical `singular`/`joint_submodular` and schedule preset aliases. No separate old algorithm implementation. |
 | [../conf/](conf/) | Hydra configuration only: root composition plus benchmark, branch, runtime, sampling, schedule, protocol, sharing, compaction and profiling groups. Native presets retain their program-specific settings. |
-| `__init__.py` files | Package markers/docstrings in `pruning`, `models`, `candidates`, `curvature`, `compaction`, `baselines`, `compat` and `compat/conf`; no registry, plugin discovery or hidden initialization. |
+| `__init__.py` files | Package markers/docstrings in `pruning`, `models`, `candidates`, `curvature`, `compaction`, `baselines` and `compat`; no registry, plugin discovery or hidden initialization. |
 
 `README.md` explains use; `AGENTS.md` records repository rules; `handoff/` records agreements and dated operational context. `sources/` preserves papers, project source notes and original code. `outputs/` holds external inputs and artifacts. Archives and saved runs are intentionally retained; their contents are not maintained framework code.
 

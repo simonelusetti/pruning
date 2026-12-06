@@ -8,7 +8,7 @@ Prefer straightforward code, fewer moving parts and less duplication. Extract sh
 
 Keep checks that protect a real mathematical or data invariant. Do not add defensive branches, fallback behavior, compatibility modes or approval ceremonies for hypothetical situations. Fail visibly when a requested method cannot be executed correctly; do not silently change its model, data, precision or algorithm to make it fit.
 
-Comments should explain a non-obvious maintenance invariant. Let code explain its mechanics. Keep historical config/result/name translations under `pruning/compat/`, separate from current algorithms. Preserve the reference archive in `sources/`, all raw results and historical handoff snapshots.
+Comments should explain a non-obvious maintenance invariant. Let code explain its mechanics. Retired project config/result/name translations and checkpoint import aliases have been removed. Keep only the dependency calling conventions needed by maintained environments under `pruning/compat/`. Preserve the reference archive in `sources/`, all raw results and historical handoff snapshots.
 
 Use PyTorch for tensor work and DataLoader for batches. Keep algorithms portable between CPU and CUDA through an explicit device. Do not add CNN or Fashion-MNIST support.
 

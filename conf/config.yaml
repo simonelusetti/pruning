@@ -10,8 +10,6 @@ defaults:
 - sharing: default
 - _self_
 validation: ${oc.select:protocol.validation,true}
-hydra:
-  searchpath: [pkg://pruning.compat.conf]
 forge:
   store: null
   attach: false

@@ -19,11 +19,11 @@ if __package__ in (None, ""):
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from pruning.compat.results import legend_settings, memory_basis, model_removed
+from pruning.results import legend_settings
 
 
 FAMILIES = ("weights", "both", "structure", "sparsegpt", "wanda", "flap", "berman",
-            "slicegpt", "llm_pruner", "osscar", "chita", "reference")
+            "slicegpt", "llm_pruner", "osscar", "chita")
 VARIANTS = {"cold": ["#0072b2", "#6656b7", "#009aa6", "#47a5db", "#293f75", "#7a8cda", "#006b65", "#5b7790"],
             "warm": ["#d55e00", "#b22222", "#c58d00", "#ee8646", "#86502d", "#de5a42", "#a65b00", "#bc704a"],
             "neutral": ["#111111", "#737373", "#454545", "#999999"]}
@@ -77,10 +77,9 @@ def plot(runs, output: Path, title: str, metric="removed"):
     def resource_signature(inference):
         keys = ("workload", "torch_version", "implementation", "attention_backend")
         values = {key: inference.get(key) for key in keys}
-        values['compaction_policy'] = inference.get('compaction_policy',
-                                                   {key: inference.get(key) for key in ('backend', 'structural')})
+        values['compaction_policy'] = inference.get('compaction_policy')
         if metric == "memory":
-            values["memory_basis"] = memory_basis(inference)
+            values["memory_basis"] = inference.get("memory_basis")
         return json.dumps(values, sort_keys=True)
 
     references = {}
@@ -89,14 +88,13 @@ def plot(runs, output: Path, title: str, metric="removed"):
                  and not row.get("_native_language")
                  and row.get("inference", {}).get("status") == "ok"]
         dense += [row["_dense_inference"] for row in result["curve"] if "_dense_inference" in row]
-        dense += [result.get("inference", {}).get("dense", {})]
         references[id(result)] = {resource_signature(value): value[resource] for value in dense
                                   if value.get("status") == "ok" and value.get(resource, 0) > 0}
     shared = {key: value for dense in references.values() for key, value in dense.items()}
 
     def coordinate(row, result):
         if metric == "removed":
-            return model_removed(row, result)
+            return row.get("model_removed_percent")
         inference = row.get("inference", {})
         if inference.get("status") != "ok":
             return None
@@ -109,13 +107,8 @@ def plot(runs, output: Path, title: str, metric="removed"):
 
     figure, axis = plt.subplots(figsize=(13, 8))
     colors, margins, series = styles(runs), set(), []
-    allocator_available = metric == "memory" and any(
-        row.get("inference", {}).get("status") == "ok" and memory_basis(row["inference"]) == "cuda_allocator"
-        for _, result in runs.values() for row in result["curve"])
     for name, (run, result) in runs.items():
         rows = [row for row in result["curve"] if "heldout_damage_percent" in row and coordinate(row, result) is not None]
-        if allocator_available:
-            rows = [row for row in rows if memory_basis(row["inference"]) != "cuda_storage"]
         if metric != "removed" and rows:
             reference = rows[-1]["inference"]
             rows = [row for row in rows if resource_signature(row['inference']) == resource_signature(reference)]
@@ -204,7 +197,7 @@ def plot(runs, output: Path, title: str, metric="removed"):
     blank = plt.Line2D([], [], linestyle="none")
     entries = []
     for branch, members in columns.items():
-        kind = "ours" if branch in OURS else "control" if branch == "reference" else "baseline"
+        kind = "ours" if branch in OURS else "baseline"
         labels = legend_settings(members, runs)
         entries += [(handles[members[0]] if len(members) == 1 else blank, f"{branch} ({kind})")]
         if len(members) > 1:
@@ -233,16 +226,15 @@ def plot(runs, output: Path, title: str, metric="removed"):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Refresh old/new weights and structural ranking grid plots from saved results.")
+    parser = argparse.ArgumentParser(description="Refresh the maintained comparison plots from saved results.")
     parser.add_argument("setting", nargs="?", help="A setting directory name; default: every setting")
     parser.add_argument("--run", type=Path, help="Completed Forge run directory; defaults to FORGE_RUN_PATH")
     parser.add_argument("--store", type=Path)
     parser.add_argument("--include-running", action="store_true")
-    parser.add_argument("--generation", choices=("old", "new"), help="Default: refresh both generations")
     args = parser.parse_args()
     if os.environ.get("FORGE_STATUS") == "failed":
         return
-    from pruning.compat.results import load_runs, setting_of, settings
+    from pruning.results import load_runs, setting_of, settings
     trigger = args.run or (Path(os.environ["FORGE_RUN_PATH"]) if "FORGE_RUN_PATH" in os.environ else None)
     if trigger is not None:
         trigger = trigger.resolve()
@@ -262,20 +254,19 @@ def main():
             if args.setting not in wanted:
                 parser.error(f"unknown setting {args.setting}; known: {', '.join(sorted(wanted))}")
             wanted = {args.setting: wanted[args.setting]}
-    for generation in (args.generation,) if args.generation else ("old", "new"):
-        for setting, title in sorted(wanted.items()):
-            output = store / "plots" / generation / setting / "comparison.png"
-            output.parent.mkdir(parents=True, exist_ok=True)
-            # Lock before loading so concurrent completion hooks cannot publish an older snapshot last.
-            with output.with_suffix(".lock").open("a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                runs = load_runs(store, setting, include_running=args.include_running, generation=generation)
-                for metric, filename in (("removed", "comparison.png"), ("memory", "memory.png"),
-                                         ("operations", "operations.png")):
-                    destination = output.with_name(filename)
-                    if not plot(runs, destination, title, metric):
-                        destination.unlink(missing_ok=True)
-                        print(f"No saved {generation}/{setting} grid points with {metric} measurements")
+    for setting, title in sorted(wanted.items()):
+        output = store / "plots" / setting / "comparison.png"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        # Lock before loading so concurrent completion hooks cannot publish an older snapshot last.
+        with output.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            runs = load_runs(store, setting, include_running=args.include_running)
+            for metric, filename in (("removed", "comparison.png"), ("memory", "memory.png"),
+                                     ("operations", "operations.png")):
+                destination = output.with_name(filename)
+                if not plot(runs, destination, title, metric):
+                    destination.unlink(missing_ok=True)
+                    print(f"No saved {setting} grid points with {metric} measurements")
 
 
 if __name__ == "__main__":

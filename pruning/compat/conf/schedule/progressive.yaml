@@ -1,3 +1,0 @@
-# Compatibility alias for archived commands; use schedule=multi_step.
-defaults:
-- multi_step

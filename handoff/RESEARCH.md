@@ -73,6 +73,6 @@ Measure resources on a separate canonicalized/compacted copy with output-equival
 
 Memory savings refer to inference tensor memory, not process RSS or total GPU occupancy. Operations count matrix FLOPs, not latency; pointwise work and external allocations are outside the current conventions. Require compatible measurement implementation, dtype, device and workload before comparing resource points. Keep failed measurements visible in results, omit them from resource curves, and do not loosen equivalence tolerances merely to fill a graph.
 
-Default plots retain separate old (1/16 substeps) and new (1/8 substeps) internal-method generations, classified by saved settings/bookkeeping rather than dates alone. Copy the same saved baselines into both. Do not merge incompatible generations or launch missing points while refreshing plots.
+Default plots show the maintained global 1/8-substep grid and saved native baselines under `outputs/plots/<setting>/`. The old 1/16-substep figures and project-format translation code are retired; raw runs remain archived. Use saved settings and scientific implementation metadata to keep incompatible results separate. Plot refreshes never launch missing experiments.
 
 Use line charts, a dotted +5% loss line, cool colors for individual-parameter ranking, warm colors for structural ranking and black/gray for baselines. Legends show only settings varying among the drawn curves of that method. Keep the removed explanatory footer out of the figures.

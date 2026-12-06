@@ -1,4 +1,0 @@
-defaults:
-- pruning
-- _self_
-candidates: weights

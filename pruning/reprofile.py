@@ -12,7 +12,7 @@ import sys
 
 def measure(jobs, inputs_path, device):
     import torch
-    from pruning.compat.pytorch import load_checkpoint
+    from pruning.checkpoints import load_checkpoint
     from pruning.profiling import IMPLEMENTATION, measure_model
     from pruning.baselines.native_reference import measure_reference
 
@@ -75,7 +75,6 @@ def measure(jobs, inputs_path, device):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('setting', nargs='?')
-    parser.add_argument('--generation', choices=('old', 'new'), default='new')
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--inputs', type=Path)
     parser.add_argument('--measure', type=Path, help=argparse.SUPPRESS)
@@ -89,10 +88,10 @@ def main():
     from forge import ExperimentStore
     from omegaconf import OmegaConf
     from pruning.paths import ROOT, OUTPUTS
-    from pruning.compat.results import load_runs
+    from pruning.results import load_runs
     from pruning.baselines.native import prepare_native
 
-    curves = load_runs(OUTPUTS, args.setting, generation=args.generation)
+    curves = load_runs(OUTPUTS, args.setting)
     database = ExperimentStore(OUTPUTS)
     sources = {Path(row.get('_run_path', run.path)) for run, result in curves.values() for row in result['curve']
                if row.get('model_artifact')}

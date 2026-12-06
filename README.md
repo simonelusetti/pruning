@@ -150,18 +150,18 @@ Output equivalence is checked before profiling, with TF32 disabled consistently 
 ```bash
 forge metrics benchmark.name=berman
 python -m pruning.plot_results
-python -m pruning.plot_results --generation new
+python -m pruning.plot_results mnist_chita
 python -m pruning.sweeps inventory
 ```
 
-Default figures live in `outputs/plots/old/` and `outputs/plots/new/`. They separate the historical 1/16-substep grid from the newer 1/8-substep grid using saved configuration and bookkeeping metadata. Both include the same saved baselines. Only varying settings appear in each method's legend; individual-parameter curves use cool colors, structural curves warm colors, and baselines black/gray. Plotting never launches missing experiments.
+Default figures live in `outputs/plots/<setting>/`. They show the maintained global 1/8-substep grid and saved native baselines. Archived methods and the retired 1/16-substep grid are excluded; their raw runs remain saved. Only varying settings appear in each method's legend; individual-parameter curves use cool colors, structural curves warm colors, and baselines black/gray. Plotting never launches missing experiments.
 
 Sweep inventory is read-only. Execution modes (`all`, `cpu`, `gpu`) start fresh runs unless `--reuse` is explicit. A reusable result needs the requested targets and saved models, not merely a completed status. The [current handoff state](handoff/STATE.md) records which queue and algorithm generation were active when these documents were prepared.
 
-To remeasure an existing language-model plot from bare checkpoints, use `python -m pruning.reprofile opt-125m_wikitext2_2048 --generation new --device cuda:0`. This performs inference only, including baselines in their pinned environments, then redraws both plot generations. Versioned `profiles/*.json` artifacts supplement each source run; raw results, losses, configurations and checkpoints stay unchanged. Plot readers use the latest profile and require matching measurement policies within a resource curve.
+To remeasure an existing language-model plot from bare checkpoints, use `python -m pruning.reprofile opt-125m_wikitext2_2048 --device cuda:0`. This performs inference only, including baselines in their pinned environments, then redraws the setting's plots. Versioned `profiles/*.json` artifacts supplement each source run; raw results, losses, configurations and checkpoints stay unchanged. Plot readers use the latest profile and require matching measurement policies within a resource curve.
 
 ## Continuing the project
 
 Read [AGENTS.md](AGENTS.md) and the [handoff](handoff/README.md) before changing algorithms or launching experiments. The standing preference is a small framework, shared implementations for repeated patterns, and straightforward code. Code changes do not authorize reruns.
 
-[`sources/`](sources/) preserves papers, project source notes and the original implementation archive. Consult it for published methods and distinguish papers from project notes. Preserve raw runs and historical handoff bundles. Current compatibility translations live separately under `pruning/compat/`.
+[`sources/`](sources/) preserves papers, project source notes and the original implementation archive. Consult it for published methods and distinguish papers from project notes. Preserve raw runs and historical handoff bundles. Retired project commands, result formats and checkpoint import paths are no longer translated. `pruning/compat/` contains only the calling conventions needed by supported dependency versions and native baselines.

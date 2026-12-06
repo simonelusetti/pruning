@@ -10,8 +10,7 @@ from pathlib import Path
 
 from forge import ExperimentStore, Selection, artifacts, compose_cfg, grid
 from forge.commands import GridRunError
-from pruning.compat.configuration import comparable, compatible
-from pruning.compat.results import load_result, saved_curve
+from pruning.results import comparable, load_result, saved_curve
 from pruning.paths import ROOT, OUTPUTS
 
 BENCHMARKS = {'berman': (('berman', 'berman'),),
@@ -47,7 +46,7 @@ def jobs(*, reuse=False, benchmarks=('berman', 'opt'), native_only=False, chita_
     common = ['protocol.save_model=true', 'profiling.enabled=true', 'sampling.refresh=fixed', 'validation=false']
     def add(name, args, *, native, cpu, multi, substeps=0, target=0):
         wanted = comparable(compose_cfg(None, args, config_dir=str(ROOT / 'conf'))) if previous else None
-        match = next((path for config, path in previous if compatible(config, wanted)), None)
+        match = next((path for config, path in previous if config == wanted), None)
         if match:
             skipped.append((name, match))
         else:
@@ -135,7 +134,7 @@ def run(mode, *, reuse=False, stop_file=None, benchmarks=('berman', 'opt'), nati
             index = 0
         job = pending.pop(index)
         wanted = comparable(compose_cfg(None, job['args'], config_dir=str(ROOT / 'conf')))
-        if reuse and any(compatible(config, wanted) for config, _ in completed()):
+        if reuse and any(config == wanted for config, _ in completed()):
             stamp(f'SKIP {job["name"]}: complete saved curve now exists')
             continue
         stamp(f'START {job["name"]}; {len(pending)} points remain after this one')
@@ -146,7 +145,7 @@ def run(mode, *, reuse=False, stop_file=None, benchmarks=('berman', 'opt'), nati
             stamp(f'FAILED {job["name"]}: {error.failures}')
             failures.append(job['name'])
         else:
-            if not any(compatible(config, wanted) for config, _ in completed(created)):
+            if not any(config == wanted for config, _ in completed(created)):
                 stamp(f'INCOMPLETE {job["name"]}: missing required model artifacts or curve targets')
                 failures.append(job['name'])
         stamp(f'END {job["name"]}: seconds={time.monotonic() - start:.1f}')
