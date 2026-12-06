@@ -278,19 +278,23 @@ def berman_curve(result, losses):
 
 def run_paper(cfg, run):
     program = cfg.branch.options.program
+    tuning = cfg.protocol.get("tuning", False)
+    if tuning and program != "chita":
+        raise ValueError("The tuning protocol requires native CHITA")
     if program == "berman" and (cfg.benchmark.name != "berman" or cfg.branch.options.scheme not in SPECS[program]["schemes"]):
         raise ValueError("Native Berman requires benchmark=berman and one valid options.scheme")
     repo, python, env, metadata = prepare_native(cfg, program)
     spec = SPECS[program]
     seed = spec["seed"] if cfg.protocol.seed is None else cfg.protocol.seed
     env.update(FDIST_SEED=str(seed), FDIST_WORKERS="1")
-    label = f"native_{program} · paper"
+    label = f"native_{program} · {'tuning' if tuning else 'paper'}"
     if program in {"osscar", "chita"}:
         label += " · " + " · ".join(f"{key.replace('_', ' ')}={value}" for key, value in cfg.branch.options.items()
                                     if key not in {"program", "allow_version_mismatch"})
     recorder = Recorder(run, {**metadata, "benchmark": cfg.benchmark.name, "method": program,
                              "label": label,
                              "protocol": {"mode": "paper", "seed": seed, "save_model": cfg.protocol.save_model,
+                                          "tuning": tuning,
                                           "reference": spec["reference"],
                                           "evaluation": spec["evaluation"]}, "recovery": spec.get("recovery", "none")})
     recorder.result["native_options"] = OmegaConf.to_container(cfg.branch.options, resolve=True)
@@ -299,12 +303,23 @@ def run_paper(cfg, run):
     env.update(PRUNING_NATIVE_OUTPUT=str(directory), PRUNING_CHECKPOINT_TARGET=str(cfg.schedule.target))
     if program == "chita":
         from pruning.models.mnist import test_splits
+        splits = test_splits(cfg.benchmark, 10_000)
         indices = directory / "reporting_indices.json"
-        reporting = test_splits(cfg.benchmark, 10_000)["reporting"].tolist()
+        reporting = splits["reporting"].tolist()
         indices.write_text(json.dumps(reporting))
         env["PRUNING_REPORTING_INDICES"] = str(indices)
         recorder.result["reporting"] = {"dataset": "MNIST", "count": len(reporting),
                                         "split_seed": cfg.benchmark.validation_split_seed}
+        if tuning:
+            validation = splits["validation"].tolist()
+            if not validation or set(validation) & set(reporting):
+                raise ValueError("CHITA tuning needs a nonempty validation split disjoint from reporting")
+            indices = directory / "validation_indices.json"
+            indices.write_text(json.dumps(validation))
+            env["PRUNING_VALIDATION_INDICES"] = str(indices)
+            recorder.result["tuning_selection"] = {"metric": "validation_loss", "direction": "min",
+                                                   "count": len(validation),
+                                                   "split_seed": cfg.benchmark.validation_split_seed}
     if cfg.protocol.save_model:
         env["PRUNING_CHECKPOINT_DIR"] = str(run.path / "checkpoints")
     with recorder.step(0, cfg.schedule.target) as record:
@@ -356,6 +371,8 @@ def run_paper(cfg, run):
             for row in observed:
                 recorder.record(row)
             metrics = {"accuracy": observed[-1]["native_accuracy"], "loss": observed[-1]["heldout_loss"]}
+            if tuning:
+                metrics["validation_loss"] = observed[-1]["validation_loss"]
         else:
             record["perplexity"] = perplexities(program, (directory / "stdout.log").read_text())
             metrics = {f"ppl_{dataset}": value for dataset, value in record["perplexity"].items()}

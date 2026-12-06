@@ -111,16 +111,21 @@ def load_runs(store: Path, setting: str, *, include_running=False, generation=No
                     run.status not in ({"done", "running"} if include_running else {"done"})):
                 continue
             cfg = plot_config(run.experiment.config)
+            tuning = cfg.protocol.get("tuning", False)
             branch = cfg.branch
             schedule = cfg.get("schedule", {"mode": "single_step"})
             if branch.name == "joint_submodular" and branch.get("moduel_damage") not in {"sum", "constraint"}:
                 continue
             result = load_result(run)
+            if tuning and (run.status != "done" or not saved_curve(run.path, result, cfg)):
+                continue
             if generation is not None and branch.name not in BASELINES and grid_generation(cfg, result) != generation:
                 continue
             # Runs from before method labels were recorded predate the current methods and are not drawn.
             name = re.sub(r"^(continuous|discrete)", lambda match: RENAMED[match[1]], result.get("label") or "")
             name = display_label(name)
+            if tuning:
+                name = f"native_{branch.options.program} · validation-selected"
             if cfg.branch.name == "joint_submodular" and cfg.branch.get("unit") == "neuron":
                 name = re.sub(r"^both(?= ·|$)", "structure", name)
             if not name or name.split(" · ")[0] in RETIRED or not result.get("curve"):
@@ -140,7 +145,8 @@ def load_runs(store: Path, setting: str, *, include_running=False, generation=No
                 sample = run.experiment.config.sampling
                 name += f" · {sample.dataset} {sample.calibration_sequences}×{sample.context} calibration"
             if schedule.get("mode", "single_step") == "single_step":
-                config = comparable(run.experiment.config, resources=True, ignore=("schedule.target",))
+                ignore = ("branch.options.l2", "branch.options.num_iterations") if tuning else ()
+                config = comparable(run.experiment.config, resources=True, ignore=("schedule.target", *ignore))
                 native_language = branch.name == "native" and cfg.benchmark.family in {"opt", "llama"}
                 dense = result.get("bare_inference") if native_language else next(
                     (row["inference"] for row in result["curve"] if row.get("target_sparsity") == 0
@@ -149,6 +155,8 @@ def load_runs(store: Path, setting: str, *, include_running=False, generation=No
                     dense = None
                 for row in result["curve"]:
                     row = {**row, '_run_path': str(run.path)}
+                    if tuning:
+                        row['_native_options'] = dict(branch.options)
                     if native_language:
                         row = {**row, "_native_language": True}
                     if dense is not None:
@@ -166,7 +174,12 @@ def load_runs(store: Path, setting: str, *, include_running=False, generation=No
         points = {}
         for launched, config, run, result, row in sorted(entries, key=lambda entry: entry[0]):
             if compatible(config, newest[1]):
-                points[row.get("target_sparsity", 0)] = run, result, row
+                target = row.get("target_sparsity", 0)
+                previous = points.get(target)
+                # Reporting loss never participates in hyperparameter selection.
+                if (not run.experiment.config.protocol.get("tuning", False) or previous is None or
+                        row['validation_loss'] < previous[2]['validation_loss']):
+                    points[target] = run, result, row
         runs[name] = newest[2], {**newest[3], "curve": [points[target][2] for target in sorted(points)]}
     for _, result in runs.values():
         dense = next((row for row in result["curve"] if row["removed_percent"] == 0 and "heldout_loss" in row), None)
@@ -256,6 +269,13 @@ def legend_settings(names, runs):
         if branch.name == "native" and options.get("program") in {"chita", "osscar"}:
             fields.update({f"native_{key}": f"{key.replace('_', ' ')}={value}" for key, value in options.items()
                            if key not in {"program", "allow_version_mismatch"}})
+            if cfg.protocol.get("tuning", False):
+                for key in ('l2', 'num_iterations'):
+                    values = {row['_native_options'][key] for row in result['curve'] if row.get('target_sparsity', 0) > 0}
+                    value = next(iter(values)) if len(values) == 1 else 'per target'
+                    fields[f'native_{key}'] = f"{key.replace('_', ' ')}={value}"
+            if options.get('program') == 'chita':
+                fields['selection'] = 'validation-selected' if cfg.protocol.get('tuning', False) else 'untuned'
         configurations[name] = fields
     keys = dict.fromkeys(key for fields in configurations.values() for key in fields)
     varying = {key for key in keys if len({fields.get(key) for fields in configurations.values()
@@ -290,6 +310,8 @@ def saved_curve(path, result, config):
             return False
     curve = [row for row in result.get("curve", []) if "heldout_loss" in row]
     if not curve:
+        return False
+    if config.protocol.get("tuning", False) and any("validation_loss" not in row for row in curve):
         return False
     for row in curve:
         artifact = row.get("model_artifact")

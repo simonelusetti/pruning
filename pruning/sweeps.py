@@ -5,6 +5,7 @@ import subprocess
 import time
 from collections import Counter
 from datetime import datetime, timezone
+from itertools import product
 from pathlib import Path
 
 from forge import ExperimentStore, Selection, artifacts, compose_cfg, grid
@@ -38,7 +39,9 @@ def completed(runs=None):
     return records
 
 
-def jobs(*, reuse=False, benchmarks=('berman', 'opt'), native_only=False):
+def jobs(*, reuse=False, benchmarks=('berman', 'opt'), native_only=False, chita_tuning=False):
+    if chita_tuning:
+        benchmarks, native_only = ('mnist_chita',), True
     previous = completed() if reuse else []
     pending, skipped = [], []
     common = ['protocol.save_model=true', 'profiling.enabled=true', 'sampling.refresh=fixed', 'validation=false']
@@ -74,7 +77,8 @@ def jobs(*, reuse=False, benchmarks=('berman', 'opt'), native_only=False):
         for mode in (('multi_step', 'single_step') if program == 'berman' else ('single_step',)):
             multi = mode == 'multi_step'
             for target in ([9] if multi else range(1, 10) if program == 'chita' else range(10)):
-                args = [f'benchmark={benchmark}', f'branch=native_{program}', 'protocol=paper',
+                args = [f'benchmark={benchmark}', f'branch=native_{program}',
+                        f'protocol={"chita_tuning" if chita_tuning else "paper"}',
                         'protocol.save_model=true', 'profiling.enabled=true', 'validation=false',
                         f'schedule={mode}', f'schedule.target={target / 10:g}',
                         f'runtime.device={"cpu" if program in {"berman", "chita"} else "cuda:0"}']
@@ -82,8 +86,13 @@ def jobs(*, reuse=False, benchmarks=('berman', 'opt'), native_only=False):
                     args += ['branch.options.base_level=0.1']
                 if multi:
                     args += ['schedule.step_size=0.1']
-                add(f'{benchmark}/native_{program}/{mode}/{target * 10}%', args,
-                    native=True, cpu=program in {'berman', 'chita'}, multi=multi, target=target)
+                variants = product([10. ** exponent for exponent in range(-5, 4)], (5, 50, 500)) if chita_tuning else [(None, None)]
+                for ridge, iterations in variants:
+                    suffix = f'/ridge={ridge:g}/iterations={iterations}' if chita_tuning else ''
+                    trial = [*args, f'branch.options.l2={ridge}', f'branch.options.num_iterations={iterations}',
+                             'forge.on_finish=[]'] if chita_tuning else args
+                    add(f'{benchmark}/native_{program}/{mode}/{target * 10}%{suffix}', trial,
+                        native=True, cpu=program in {'berman', 'chita'}, multi=multi, target=target)
     return sorted(pending, key=lambda job: (job['priority'], job['name'].split('/')[0],
                                            not job['native'], job['substeps'], job['target'], job['name'])), skipped
 
@@ -92,8 +101,8 @@ def stamp(message):
     print(datetime.now(timezone.utc).isoformat(timespec='seconds'), message, flush=True)
 
 
-def run(mode, *, reuse=False, stop_file=None, benchmarks=('berman', 'opt'), native_only=False):
-    pending, skipped = jobs(reuse=reuse, benchmarks=benchmarks, native_only=native_only)
+def run(mode, *, reuse=False, stop_file=None, benchmarks=('berman', 'opt'), native_only=False, chita_tuning=False):
+    pending, skipped = jobs(reuse=reuse, benchmarks=benchmarks, native_only=native_only, chita_tuning=chita_tuning)
     if mode == 'inventory':
         print(json.dumps({'missing': dict(Counter('/'.join(j['name'].split('/')[:2]) for j in pending)),
                           'total': len(pending), 'reused': len(skipped), 'reused_ours': [j for j in skipped if '/native_' not in j[0]]}, indent=2))
@@ -153,8 +162,9 @@ if __name__ == '__main__':
     parser.add_argument('--reuse', action='store_true', help='Skip completed matching saved curves instead of rerunning')
     parser.add_argument('--benchmarks', nargs='+', choices=tuple(BENCHMARKS), default=['berman', 'opt'])
     parser.add_argument('--native-only', action='store_true', help='Run only the selected benchmarks\' native baselines')
+    parser.add_argument('--chita-tuning', action='store_true', help='CHITA-only ridge/iteration sweep with separate validation metrics')
     parser.add_argument('--stop-file', type=Path, default=OUTPUTS / 'sweep.stop',
                         help='If present, stop after the current experiment without launching another')
     args = parser.parse_args()
     run(args.mode, reuse=args.reuse, stop_file=args.stop_file,
-        benchmarks=args.benchmarks, native_only=args.native_only)
+        benchmarks=args.benchmarks, native_only=args.native_only, chita_tuning=args.chita_tuning)

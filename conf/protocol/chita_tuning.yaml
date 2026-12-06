@@ -1,0 +1,4 @@
+defaults:
+- paper
+- _self_
+tuning: true

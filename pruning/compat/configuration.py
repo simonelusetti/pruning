@@ -134,6 +134,7 @@ def compatible(first, second):
 
 def comparable(config, *, resources=False, ignore=()):
     values = OmegaConf.to_container(canonical_config(config), resolve=True)
+    values.setdefault('protocol', {}).setdefault('tuning', False)
     if values['branch']['name'] == 'pruning':
         values['branch'].setdefault('factor_backend', 'memory')
     values["branch"] = current_branch(values["branch"])
