@@ -18,6 +18,13 @@ def scalar_metrics(row):
             if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)}
 
 
+def current_generation(config):
+    branch = config.branch
+    weighted = (config.benchmark.family in {'opt', 'llama'} and branch.candidates != 'weights' and
+                branch.moduel_damage == 'constraint' and branch.get('constraint_patterns', 'basic') == 'attention')
+    return 'fisher-targets-v1' if weighted else 'constraint-resolution-v1'
+
+
 class Recorder:
     def __init__(self, run, metadata):
         self.run = run
@@ -128,7 +135,7 @@ def comparison_run(config, result):
             branch.substeps not in {1, 8} or config.validation or branch.scope != 'global' or
             branch.module_curvature or not branch.embedding_head or
             branch.substep_curvature != (branch.substeps > 1) or
-            result.get('experiment_generation') not in {'attention-constraints-v1', 'constraint-resolution-v1'}):
+            result.get('experiment_generation') not in {'attention-constraints-v1', 'constraint-resolution-v1', 'fisher-targets-v1'}):
         return False
     if branch.candidates == 'both' and result.get('bias_bookkeeping') != 'folded-v1':
         return False
@@ -244,7 +251,8 @@ def legend_settings(names, runs):
             'step_size': f'step size {100 * schedule.step_size:g}%' if schedule.mode == 'multi_step' else None,
             'target': f'target {100 * schedule.target:g}%' if schedule.mode == 'multi_step' else None,
             'validation': f'validation {cfg.validation}',
-            'implementation': result.get('resolution_implementation', result.get('experiment_generation')) if ours else None,
+            'implementation': ' · '.join(result[key] for key in ('experiment_generation', 'resolution_implementation')
+                                          if result.get(key)) if ours else None,
         }
         if ours and cfg.benchmark.family in {'opt', 'llama'}:
             sample = cfg.sampling
@@ -278,7 +286,7 @@ def saved_curve(path, result, config):
         if result.get('bias_bookkeeping') != 'folded-v1':
             return False
         if (config.branch.constraint_patterns == 'attention' and config.branch.moduel_damage == 'constraint' and
-                result.get('constraint_implementation') not in {'fixed-realizations-v1', 'composed-realizations-v1'}):
+                result.get('constraint_implementation') not in {'fixed-realizations-v1', 'composed-realizations-v1', 'fisher-projected-realizations-v1'}):
             return False
     curve = [row for row in result.get('curve', []) if 'heldout_loss' in row]
     if not curve or config.protocol.get('tuning', False) and any('validation_loss' not in row for row in curve):
@@ -292,3 +300,47 @@ def saved_curve(path, result, config):
     if config.branch.name != 'native' or config.branch.options.program == 'berman':
         expected.add(0.)
     return expected <= {round(row['target_sparsity'], 10) for row in curve}
+
+
+def paper_runs(store, setting):
+    """Curated queue sources, including explicit placeholders for curves still pending."""
+    from types import SimpleNamespace
+    from forge import compose_cfg
+    from pruning.paths import ROOT
+    manifest=json.loads((store/'plots/paper/queue.json').read_text())
+    database=ExperimentStore(store)
+    curves={}
+    for job in manifest['jobs']:
+        if job['setting']!=setting:continue
+        cfg=compose_cfg(None,job['args'],config_dir=str(ROOT/'conf'))
+        if cfg.branch.name=='pruning':
+            name=f'{cfg.branch.candidates} · {cfg.branch.substeps} substeps'
+        else:
+            program='magnitude' if job['curve']=='Magnitude' else cfg.branch.options.program
+            name=f'native_{program}'
+        if name not in curves:
+            curves[name]=[SimpleNamespace(experiment=SimpleNamespace(config=cfg)),{'curve':[],'paper_status':[],'paper_expected_targets':[],'paper_label':job['curve']}]
+        curves[name][1]['paper_status'].append((job['target'],job['status']))
+        curves[name][1]['paper_expected_targets']=sorted(set(curves[name][1]['paper_expected_targets'])|set(job['targets']))
+        if not job.get('run_path'):continue
+        path=Path(job['run_path'])
+        if not (path/'result.json').is_file():continue
+        run=database.load_run(path.parent.name,path.name)
+        result=load_result(run)
+        curves[name][0]=run
+        curves[name][1].update({k:v for k,v in result.items() if k!='curve'})
+        for row in result.get('curve',[]):
+            if row['target_sparsity'] not in {0.,*job['targets']}:continue
+            point={**row,'_run_path':str(path)}
+            if cfg.branch.name=='native' and cfg.benchmark.family in {'opt','llama'}:
+                point['_native_language']=True
+                if result.get('bare_inference',{}).get('status')=='ok':point['_dense_inference']=result['bare_inference']
+            previous={p['target_sparsity']:p for p in curves[name][1]['curve']}
+            previous[point['target_sparsity']]=point
+            curves[name][1]['curve']=[previous[t] for t in sorted(previous)]
+    for run,result in curves.values():
+        reference=next((p['heldout_loss'] for p in result['curve'] if p['target_sparsity']==0),None)
+        if reference is not None:
+            for point in result['curve']:
+                point.setdefault('heldout_damage_percent',100*(point['heldout_loss']/reference-1))
+    return dict(sorted(curves.items()))

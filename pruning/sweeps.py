@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import math
 import os
 import subprocess
 import time
@@ -10,7 +11,7 @@ from pathlib import Path
 
 from forge import ExperimentStore, Selection, artifacts, compose_cfg, grid
 from forge.commands import GridRunError
-from pruning.results import comparable, load_result, saved_curve
+from pruning.results import comparable, current_generation, load_result, saved_curve
 from pruning.paths import ROOT, OUTPUTS
 
 BENCHMARKS = {'berman': (('berman', 'berman'),),
@@ -31,6 +32,8 @@ def completed(runs=None):
                 continue
             result = load_result(run)
             if not saved_curve(run.path, result, c):
+                continue
+            if c.branch.name == 'pruning' and result.get('experiment_generation') != current_generation(c):
                 continue
             records.append((comparable(c), str(run.path)))
         except (OSError, ValueError):
@@ -154,10 +157,283 @@ def run(mode, *, reuse=False, stop_file=None, benchmarks=('berman', 'opt'), nati
 
 
 
+
+def paper_jobs():
+    """The two controlled paper settings; references are separate from positive targets."""
+    common = ['protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]']
+    jobs = []
+    def add(curve, benchmark, branch, targets, cpu, extra=(), multi=False):
+        for target in targets:
+            args = [f'benchmark={benchmark}', f'branch={branch}', *common, *extra,
+                    f'schedule={"multi_step" if multi else "single_step"}', f'schedule.target={target:g}',
+                    f'runtime.device={"cpu" if cpu else "cuda:0"}']
+            if branch != 'pruning':args += ['protocol=paper']
+            if multi:args += ['schedule.step_size=0.1']
+            jobs.append(dict(name=f'{benchmark}/{curve}/{100*target:g}%', curve=curve,
+                             setting='mnist' if benchmark == 'berman' else 'opt125m', args=args,
+                             target=target, targets=[0., *[x/10 for x in range(1,10)]] if multi else [target],
+                             cpu=cpu, minimum=0 if cpu else 12288 if branch=='pruning' else 6144,
+                             status='pending'))
+    for benchmark in ('berman','opt'):
+        for candidates, substeps in product(('weights','both'),(1,8)):
+            args = [f'branch.candidates={candidates}', f'branch.substeps={substeps}',
+                    f'branch.substep_curvature={str(substeps>1).lower()}', 'branch.scope=global',
+                    'branch.module_curvature=false', 'branch.embedding_head=true', 'sampling.refresh=fixed',
+                    f'branch.estimation.dtype={"float64" if benchmark=="berman" else "float32"}']
+            if candidates=='both':args += ['branch.moduel_damage=constraint','branch.constraint_patterns=attention']
+            add(f'{candidates}-{substeps}',benchmark,'pruning',[.9],benchmark=='berman',args,multi=True)
+    for curve,benchmark,branch,cpu,extra,reference in (
+        ('SparseGPT','opt','native_sparsegpt',False,(),True),
+        ('SliceGPT','opt_paper_slicegpt','native_slicegpt',False,(),True),
+        ('Wanda','opt_wanda','native_wanda',False,(),True),
+        ('OSSCAR','opt_osscar125m','native_osscar',False,(),True),
+        ('LLM Surgeon','opt','native_surgeon',False,(),True),
+        ('Magnitude','berman','native_berman',True,('branch.options.scheme=magnitude',),False),
+        ('Berman Fisher','berman','native_berman',True,('branch.options.scheme=f_dist_iterative',),False),
+        ('CHITA','berman','native_chita_berman',True,(),False),
+        ('CBS-S','berman','native_cbs',True,(),False)):
+        add(curve,benchmark,branch,([0.] if reference else [])+[x/10 for x in range(1,10)],cpu,extra)
+    return jobs
+
+
+def paper_complete(run, job):
+    result = load_result(run)
+    points = {round(row['target_sparsity'], 10): row for row in result.get('curve', [])}
+    return all(t in points and 'heldout_loss' in points[t] and points[t].get('model_artifact') and
+               (run.path / points[t]['model_artifact']).is_file() and
+               points[t].get('inference', {}).get('status') == 'ok' for t in job['targets'])
+
+
+def paper_inventory():
+    from omegaconf import OmegaConf
+    from pruning.baselines.specs import native_spec
+    records = []
+    for run, _ in artifacts(ExperimentStore(OUTPUTS).all_selections(), 'result.json'):
+        c = run.experiment.config
+        if run.status == 'done' and c.branch.name in {'pruning', 'native'} and 'schedule' in c:
+            records.append((run, c))
+    jobs = paper_jobs()
+    for job in jobs:
+        wanted = compose_cfg(None, job['args'], config_dir=str(ROOT / 'conf'))
+        candidates = []
+        for run, c in records:
+            if (c.benchmark.name != wanted.benchmark.name or c.branch.name != wanted.branch.name or
+                    not math.isclose(c.schedule.target, job['target']) or c.validation or
+                    c.protocol.get('mode') != wanted.protocol.get('mode') or c.protocol.get('tuning', False) or
+                    c.protocol.get('seed') != wanted.protocol.get('seed')):
+                continue
+            if c.branch.name == 'pruning':
+                groups = ('branch', 'schedule', 'sampling', 'sharing', 'benchmark')
+                if any((OmegaConf.to_container(c[k], resolve=True) if k in c else {}) !=
+                       OmegaConf.to_container(wanted[k], resolve=True) for k in groups):
+                    continue
+            elif dict(c.branch.options) != dict(wanted.branch.options) or c.schedule.mode != wanted.schedule.mode:
+                continue
+            candidates.append(run)
+        for run in sorted(candidates, key=lambda r: r.launched_on, reverse=True):
+            result = load_result(run)
+            if wanted.branch.name == 'pruning':
+                if result.get('experiment_generation') != current_generation(wanted):
+                    continue
+            else:
+                program = wanted.branch.options.program
+                if result.get('source_commit') != native_spec(program, wanted.benchmark.name)['commit']:
+                    continue
+                if program == 'cbs' and result.get('native_adapter') != 'cbs-s-v1':
+                    continue
+            if paper_complete(run, job):
+                job.update(status='reused', run_path=str(run.path))
+                break
+    return {'jobs': jobs, 'excluded': [{'curve': 'Thrash et al. (2026)', 'status': 'unavailable',
+            'targets': [x / 10 for x in range(1, 10)],
+            'reason': 'No official code release found in the paper or official repository searches.'}]}
+
+
+def paper_profiles(manifest, stop_file=None):
+    """Refresh resources from reused bare models when profiling code has changed."""
+    import torch
+    from omegaconf import OmegaConf
+    from pruning.baselines.native import prepare_native
+    from pruning.profiling import IMPLEMENTATION
+    groups = {}
+    database = ExperimentStore(OUTPUTS)
+    for path in dict.fromkeys(j['run_path'] for j in manifest['jobs'] if j['status'] == 'reused'):
+        path = Path(path)
+        run = database.load_run(path.parent.name, path.name)
+        result = load_result(run)
+        points = {p['model_artifact']: p['target_sparsity'] for p in result['curve']
+                  if p.get('model_artifact') and p.get('inference', {}).get('implementation') != IMPLEMENTATION}
+        if not points:
+            continue
+        cfg = OmegaConf.merge(run.experiment.config, {'runtime': run.config})
+        language = cfg.benchmark.family in {'opt', 'llama'}
+        job = {'run': str(path), 'points': points, 'native': language,
+               'model': cfg.benchmark.get('model', cfg.benchmark.name), 'threads': cfg.runtime.threads,
+               'forward_kwargs': {'use_cache': False} if language else {},
+               'input_shape': result['curve'][-1]['inference']['workload']['input_shapes'][0],
+               **{k: OmegaConf.to_container(cfg[k], resolve=True) for k in ('profiling', 'compaction')}}
+        program = cfg.branch.options.program
+        groups.setdefault((program, language), []).append((cfg, job))
+    cache = OUTPUTS / 'cache/profiling'
+    cache.mkdir(parents=True, exist_ok=True)
+    for (program, language), entries in groups.items():
+        if stop_file is not None and stop_file.exists():
+            return
+        cfg = entries[0][0]
+        if language:
+            inputs = Path(entries[0][1]['run']) / 'native/inference_inputs.pt'
+            while True:
+                available = subprocess.run(['nvidia-smi', '--query-gpu=index,memory.free',
+                                            '--format=csv,noheader,nounits'], check=True, capture_output=True, text=True)
+                gpu, free = max((tuple(map(int, line.split(','))) for line in available.stdout.splitlines()), key=lambda x: x[1])
+                if free >= 4096:
+                    break
+                if stop_file is not None and stop_file.exists():
+                    return
+                time.sleep(30)
+            cfg.runtime.device = f'cuda:{gpu}'
+            device = 'cuda:0'
+        else:
+            from pruning.models.mnist import _idx, test_splits
+            from pruning.paths import BASELINE_CACHE
+            images = _idx(BASELINE_CACHE / 'berman/mnist/t10k-images-idx3-ubyte.gz', True)
+            indices = test_splits(cfg.benchmark, 10_000)['reporting'][:cfg.profiling.batch_size]
+            inputs = cache / 'paper-mnist.pt'
+            torch.save(images[indices], inputs)
+            cfg.runtime.device = device = 'cpu'
+        request = cache / f'paper-{program}.json'
+        request.write_text(json.dumps({'jobs': [job for _, job in entries], 'inputs': str(inputs.resolve()), 'device': device}))
+        _, python, env, _ = prepare_native(cfg, program)
+        stamp(f'PROFILE {program}: {len(entries)} reused runs; no pruning')
+        refreshed = subprocess.run([python, '-u', '-m', 'pruning.reprofile', '--measure', str(request)], env=env, cwd=ROOT)
+        if refreshed.returncode:
+            manifest.setdefault('profile_failures', []).append(program)
+            stamp(f'PROFILE failed for {program}; saved per-point failures retained')
+
+
+def paper_queue(mode, *, stop_file, verify=False):
+    manifest = paper_inventory()
+    path = OUTPUTS / 'plots/paper/queue.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    previous = json.loads(path.read_text()) if path.exists() else {}
+    manifest['attempts'] = previous.get('attempts', [])
+    if not verify and mode != 'inventory':
+        failures = {j['name']: j for j in previous.get('jobs', []) if j['status'] in {'failed', 'incomplete'}}
+        for job in manifest['jobs']:
+            if job['status'] == 'pending' and job['name'] in failures:
+                job.update({k: v for k, v in failures[job['name']].items()
+                            if k in {'status', 'error', 'run_path', 'seconds'}})
+    os.environ.update(MPLCONFIGDIR='/tmp/pruning-matplotlib', PYTHONUNBUFFERED='1')
+    # Historical multi-step timings are initial estimates, not evidence for the current resolver.
+    estimates = {('opt125m', 'weights-1'): 2223., ('opt125m', 'weights-8'): 12202.,
+                 ('opt125m', 'both-1'): 6844., ('opt125m', 'both-8'): 17696.,
+                 ('mnist', 'weights-1'): 8., ('mnist', 'weights-8'): 62.,
+                 ('mnist', 'both-1'): 8., ('mnist', 'both-8'): 62.}
+    for job in manifest['jobs']:
+        if job.get('run_path') and job['status'] == 'reused' and job['target'] > 0:
+            r = json.loads((Path(job['run_path']) / 'result.json').read_text())
+            seconds = sum(step.get('total_seconds', 0.) for step in r.get('steps', []))
+            if seconds:
+                estimates[(job['setting'], job['curve'])] = seconds
+    completed_names = {j['name'] for j in manifest['jobs'] if j['status'] == 'reused'}
+    for job in previous.get('jobs', []):
+        if job['name'] in completed_names and job['status'] == 'done' and job.get('seconds'):
+            estimates[(job['setting'], job['curve'])] = job['seconds']
+    def save():
+        outstanding = [j for j in manifest['jobs'] if j['status'] in {'pending', 'running'}]
+        unknown = sorted({j['curve'] for j in outstanding if (j['setting'], j['curve']) not in estimates})
+        remaining = sum(estimates.get((j['setting'], j['curve']), 0.) for j in outstanding)
+        manifest['eta'] = {'estimated_remaining_seconds': remaining, 'unmeasured_curves': unknown,
+                           'basis': 'Native integration timings; historical internal multi-step timings; serial execution. GPU waits excluded.'}
+        manifest['updated_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(manifest, indent=2) + '\n')
+        temporary.replace(path)
+
+    save()
+    if mode == 'inventory':
+        print(json.dumps(manifest, indent=2))
+        return
+    if not verify and not stop_file.exists():
+        paper_profiles(manifest, stop_file)
+        database = ExperimentStore(OUTPUTS)
+        for job in manifest['jobs']:
+            if job['status'] != 'reused':
+                continue
+            root = Path(job['run_path'])
+            run = database.load_run(root.parent.name, root.name)
+            if not paper_complete(run, job):
+                job.update(status='incomplete', error='Resource refresh failed; no pruning rerun.')
+        save()
+    pending = [j for j in manifest['jobs'] if j['status'] == 'pending' and
+               (mode == 'all' or j['cpu'] == (mode == 'cpu'))]
+    new_curves = {'SliceGPT', 'Wanda', 'OSSCAR', 'LLM Surgeon', 'Magnitude', 'CHITA', 'CBS-S'}
+    # A new integration's 10% point is its gate; no other target is admitted if that check fails.
+    checked = {j['curve'] for j in manifest['jobs'] if j['status'] == 'reused' and j['target'] == .1}
+    pending.sort(key=lambda j: (j['curve'] in new_curves and j['curve'] not in checked and j['target'] != .1,
+                                not (j['curve'] in new_curves and j['curve'] not in checked and j['target'] == .1),
+                                not j['cpu']))
+    if verify:
+        pending = [j for j in pending if j['target'] == .1 and j['curve'] in new_curves]
+    stamp(f"PAPER: {len(pending)} queued runs; {sum(j['status'] == 'reused' for j in manifest['jobs'])} reused")
+    subprocess.run([os.sys.executable, '-m', 'pruning.plot_results', '--paper'], cwd=ROOT)
+    while pending:
+        if stop_file.exists():
+            stamp(f'STOP: {stop_file} exists')
+            break
+        available = subprocess.run(['nvidia-smi', '--query-gpu=index,memory.free',
+                                    '--format=csv,noheader,nounits'], capture_output=True, text=True)
+        devices = [tuple(map(int, line.split(','))) for line in available.stdout.splitlines()] if available.returncode == 0 else []
+        gpu, free = max(devices, key=lambda p: p[1]) if devices else (None, 0)
+        job = next((j for j in pending if j['cpu'] or free >= j['minimum'] + 2048), None)
+        if job is None:
+            time.sleep(30)
+            continue
+        pending.remove(job)
+        if job['curve'] in new_curves and job['curve'] not in checked and job['target'] != .1:
+            job.update(status='blocked', error='The 10% integration check failed; sweep not admitted.')
+            save()
+            continue
+        if not job['cpu']:
+            job['args'] = [a if not a.startswith('runtime.device=') else f'runtime.device=cuda:{gpu}' for a in job['args']]
+        job['status'] = 'running'
+        save()
+        stamp('START ' + job['name'])
+        started = time.monotonic()
+        try:
+            runs = grid(None, [], [job['args']], {}, config_dir=str(ROOT / 'conf'), subprocess=True)
+            job['status'] = 'done' if runs and paper_complete(runs[-1], job) else 'incomplete'
+            if job['status'] == 'incomplete':
+                job['error'] = 'Missing requested targets, bare models or successful resource measurements.'
+        except GridRunError as error:
+            runs = error.runs
+            job.update(status='failed', error=repr(error.failures))
+        job['seconds'] = time.monotonic() - started
+        if runs:
+            job['run_path'] = str(runs[-1].path)
+        manifest['attempts'].append({k: job[k] for k in ('name', 'curve', 'setting', 'target', 'status', 'seconds', 'run_path', 'error') if k in job})
+        if job['status'] == 'done':
+            key = (job['setting'], job['curve'])
+            old = estimates.get(key)
+            if job['target'] > 0:
+                estimates[key] = job['seconds']
+            if job['target'] > 0 and old and abs(job['seconds'] / old - 1) > .25:
+                stamp(f"ETA revised for {job['curve']}: {job['seconds'] / 60:.1f} minutes/run (was {old / 60:.1f})")
+            if job['target'] == .1:
+                checked.add(job['curve'])
+        stamp(f"END {job['name']}: {job['status']}; seconds={job['seconds']:.1f}")
+        save()
+        stamp(f"ETA: {manifest['eta']['estimated_remaining_seconds'] / 3600:.1f} hours measured/estimated, plus unmeasured {manifest['eta']['unmeasured_curves']}")
+        subprocess.run([os.sys.executable, '-m', 'pruning.plot_results', '--paper'], cwd=ROOT)
+    save()
+
+
 if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser(description='1/8-substep comparison grids; fresh runs by default.')
     parser.add_argument('mode', nargs='?', default='inventory', choices=('inventory', 'all', 'cpu', 'gpu'))
+    parser.add_argument('--paper', action='store_true', help='Controlled two-setting paper queue; always reuse complete matching data')
+    parser.add_argument('--verify', action='store_true', help='Verify each new paper integration at 10% only')
     parser.add_argument('--reuse', action='store_true', help='Skip completed matching saved curves instead of rerunning')
     parser.add_argument('--benchmarks', nargs='+', choices=tuple(BENCHMARKS), default=['berman', 'opt'])
     parser.add_argument('--native-only', action='store_true', help='Run only the selected benchmarks\' native baselines')
@@ -165,5 +441,8 @@ if __name__ == '__main__':
     parser.add_argument('--stop-file', type=Path, default=OUTPUTS / 'sweep.stop',
                         help='If present, stop after the current experiment without launching another')
     args = parser.parse_args()
+    if args.paper:
+        paper_queue(args.mode, stop_file=args.stop_file, verify=args.verify)
+        raise SystemExit(0)
     run(args.mode, reuse=args.reuse, stop_file=args.stop_file,
         benchmarks=args.benchmarks, native_only=args.native_only, chita_tuning=args.chita_tuning)

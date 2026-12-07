@@ -1,0 +1,2824 @@
+{
+  "jobs": [
+    {
+      "name": "berman/weights-1/90%",
+      "curve": "weights-1",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=pruning",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.candidates=weights",
+        "branch.substeps=1",
+        "branch.substep_curvature=false",
+        "branch.scope=global",
+        "branch.module_curvature=false",
+        "branch.embedding_head=true",
+        "sampling.refresh=fixed",
+        "branch.estimation.dtype=float64",
+        "schedule=multi_step",
+        "schedule.target=0.9",
+        "runtime.device=cpu",
+        "schedule.step_size=0.1"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.0,
+        0.1,
+        0.2,
+        0.3,
+        0.4,
+        0.5,
+        0.6,
+        0.7,
+        0.8,
+        0.9
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 10.314080508425832,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/fb156fe8/6b1a9220"
+    },
+    {
+      "name": "berman/weights-8/90%",
+      "curve": "weights-8",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=pruning",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.candidates=weights",
+        "branch.substeps=8",
+        "branch.substep_curvature=true",
+        "branch.scope=global",
+        "branch.module_curvature=false",
+        "branch.embedding_head=true",
+        "sampling.refresh=fixed",
+        "branch.estimation.dtype=float64",
+        "schedule=multi_step",
+        "schedule.target=0.9",
+        "runtime.device=cpu",
+        "schedule.step_size=0.1"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.0,
+        0.1,
+        0.2,
+        0.3,
+        0.4,
+        0.5,
+        0.6,
+        0.7,
+        0.8,
+        0.9
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 60.80002200324088,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/d96b9a55/beb6944a"
+    },
+    {
+      "name": "berman/both-1/90%",
+      "curve": "both-1",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=pruning",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.candidates=both",
+        "branch.substeps=1",
+        "branch.substep_curvature=false",
+        "branch.scope=global",
+        "branch.module_curvature=false",
+        "branch.embedding_head=true",
+        "sampling.refresh=fixed",
+        "branch.estimation.dtype=float64",
+        "branch.moduel_damage=constraint",
+        "branch.constraint_patterns=attention",
+        "schedule=multi_step",
+        "schedule.target=0.9",
+        "runtime.device=cpu",
+        "schedule.step_size=0.1"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.0,
+        0.1,
+        0.2,
+        0.3,
+        0.4,
+        0.5,
+        0.6,
+        0.7,
+        0.8,
+        0.9
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 18.091608099639416,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/9b07df8d/8abb47e3"
+    },
+    {
+      "name": "berman/both-8/90%",
+      "curve": "both-8",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=pruning",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.candidates=both",
+        "branch.substeps=8",
+        "branch.substep_curvature=true",
+        "branch.scope=global",
+        "branch.module_curvature=false",
+        "branch.embedding_head=true",
+        "sampling.refresh=fixed",
+        "branch.estimation.dtype=float64",
+        "branch.moduel_damage=constraint",
+        "branch.constraint_patterns=attention",
+        "schedule=multi_step",
+        "schedule.target=0.9",
+        "runtime.device=cpu",
+        "schedule.step_size=0.1"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.0,
+        0.1,
+        0.2,
+        0.3,
+        0.4,
+        0.5,
+        0.6,
+        0.7,
+        0.8,
+        0.9
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 130.44508028496057,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/04d9f981/d2d980dc"
+    },
+    {
+      "name": "opt/weights-1/90%",
+      "curve": "weights-1",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=pruning",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.candidates=weights",
+        "branch.substeps=1",
+        "branch.substep_curvature=false",
+        "branch.scope=global",
+        "branch.module_curvature=false",
+        "branch.embedding_head=true",
+        "sampling.refresh=fixed",
+        "branch.estimation.dtype=float32",
+        "schedule=multi_step",
+        "schedule.target=0.9",
+        "runtime.device=cuda:0",
+        "schedule.step_size=0.1"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.0,
+        0.1,
+        0.2,
+        0.3,
+        0.4,
+        0.5,
+        0.6,
+        0.7,
+        0.8,
+        0.9
+      ],
+      "cpu": false,
+      "minimum": 12288,
+      "status": "done",
+      "seconds": 745.1470630187541,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e0889ff0/f508381b"
+    },
+    {
+      "name": "opt/weights-8/90%",
+      "curve": "weights-8",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=pruning",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.candidates=weights",
+        "branch.substeps=8",
+        "branch.substep_curvature=true",
+        "branch.scope=global",
+        "branch.module_curvature=false",
+        "branch.embedding_head=true",
+        "sampling.refresh=fixed",
+        "branch.estimation.dtype=float32",
+        "schedule=multi_step",
+        "schedule.target=0.9",
+        "runtime.device=cuda:0",
+        "schedule.step_size=0.1"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.0,
+        0.1,
+        0.2,
+        0.3,
+        0.4,
+        0.5,
+        0.6,
+        0.7,
+        0.8,
+        0.9
+      ],
+      "cpu": false,
+      "minimum": 12288,
+      "status": "running"
+    },
+    {
+      "name": "opt/both-1/90%",
+      "curve": "both-1",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=pruning",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.candidates=both",
+        "branch.substeps=1",
+        "branch.substep_curvature=false",
+        "branch.scope=global",
+        "branch.module_curvature=false",
+        "branch.embedding_head=true",
+        "sampling.refresh=fixed",
+        "branch.estimation.dtype=float32",
+        "branch.moduel_damage=constraint",
+        "branch.constraint_patterns=attention",
+        "schedule=multi_step",
+        "schedule.target=0.9",
+        "runtime.device=cuda:0",
+        "schedule.step_size=0.1"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.0,
+        0.1,
+        0.2,
+        0.3,
+        0.4,
+        0.5,
+        0.6,
+        0.7,
+        0.8,
+        0.9
+      ],
+      "cpu": false,
+      "minimum": 12288,
+      "status": "pending"
+    },
+    {
+      "name": "opt/both-8/90%",
+      "curve": "both-8",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=pruning",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.candidates=both",
+        "branch.substeps=8",
+        "branch.substep_curvature=true",
+        "branch.scope=global",
+        "branch.module_curvature=false",
+        "branch.embedding_head=true",
+        "sampling.refresh=fixed",
+        "branch.estimation.dtype=float32",
+        "branch.moduel_damage=constraint",
+        "branch.constraint_patterns=attention",
+        "schedule=multi_step",
+        "schedule.target=0.9",
+        "runtime.device=cuda:0",
+        "schedule.step_size=0.1"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.0,
+        0.1,
+        0.2,
+        0.3,
+        0.4,
+        0.5,
+        0.6,
+        0.7,
+        0.8,
+        0.9
+      ],
+      "cpu": false,
+      "minimum": 12288,
+      "status": "pending"
+    },
+    {
+      "name": "opt/SparseGPT/0%",
+      "curve": "SparseGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_sparsegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.0,
+      "targets": [
+        0.0
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/de7c12f0/3cb0d200"
+    },
+    {
+      "name": "opt/SparseGPT/10%",
+      "curve": "SparseGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_sparsegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.1",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.1,
+      "targets": [
+        0.1
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e5cfe456/7c95325f"
+    },
+    {
+      "name": "opt/SparseGPT/20%",
+      "curve": "SparseGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_sparsegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.2",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.2,
+      "targets": [
+        0.2
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/3be4e9ec/15de7a1c"
+    },
+    {
+      "name": "opt/SparseGPT/30%",
+      "curve": "SparseGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_sparsegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.3",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.3,
+      "targets": [
+        0.3
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/6e35bdcf/2a2cb362"
+    },
+    {
+      "name": "opt/SparseGPT/40%",
+      "curve": "SparseGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_sparsegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.4",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.4,
+      "targets": [
+        0.4
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/f5919a23/b5bea9f4"
+    },
+    {
+      "name": "opt/SparseGPT/50%",
+      "curve": "SparseGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_sparsegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.5",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.5,
+      "targets": [
+        0.5
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/aa7f0b73/febb1464"
+    },
+    {
+      "name": "opt/SparseGPT/60%",
+      "curve": "SparseGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_sparsegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.6",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.6,
+      "targets": [
+        0.6
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/6e9d830d/b12cfbd0"
+    },
+    {
+      "name": "opt/SparseGPT/70%",
+      "curve": "SparseGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_sparsegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.7",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.7,
+      "targets": [
+        0.7
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/cadc5812/418ce47d"
+    },
+    {
+      "name": "opt/SparseGPT/80%",
+      "curve": "SparseGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_sparsegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.8",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.8,
+      "targets": [
+        0.8
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/a37adbb2/f0f581b1"
+    },
+    {
+      "name": "opt/SparseGPT/90%",
+      "curve": "SparseGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_sparsegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.9",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.9
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/73c7a8ac/826594e5"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/0%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_paper_slicegpt",
+        "branch=native_slicegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.0,
+      "targets": [
+        0.0
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/10%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_paper_slicegpt",
+        "branch=native_slicegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.1",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.1,
+      "targets": [
+        0.1
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/091dba7d/671cc1fe"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/20%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_paper_slicegpt",
+        "branch=native_slicegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.2",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.2,
+      "targets": [
+        0.2
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/30%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_paper_slicegpt",
+        "branch=native_slicegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.3",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.3,
+      "targets": [
+        0.3
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/40%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_paper_slicegpt",
+        "branch=native_slicegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.4",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.4,
+      "targets": [
+        0.4
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/50%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_paper_slicegpt",
+        "branch=native_slicegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.5",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.5,
+      "targets": [
+        0.5
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/60%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_paper_slicegpt",
+        "branch=native_slicegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.6",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.6,
+      "targets": [
+        0.6
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/70%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_paper_slicegpt",
+        "branch=native_slicegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.7",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.7,
+      "targets": [
+        0.7
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/80%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_paper_slicegpt",
+        "branch=native_slicegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.8",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.8,
+      "targets": [
+        0.8
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/90%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_paper_slicegpt",
+        "branch=native_slicegpt",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.9",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.9
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_wanda/Wanda/0%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_wanda",
+        "branch=native_wanda",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.0,
+      "targets": [
+        0.0
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_wanda/Wanda/10%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_wanda",
+        "branch=native_wanda",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.1",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.1,
+      "targets": [
+        0.1
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e46bb318/af34b1cd"
+    },
+    {
+      "name": "opt_wanda/Wanda/20%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_wanda",
+        "branch=native_wanda",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.2",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.2,
+      "targets": [
+        0.2
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_wanda/Wanda/30%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_wanda",
+        "branch=native_wanda",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.3",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.3,
+      "targets": [
+        0.3
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_wanda/Wanda/40%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_wanda",
+        "branch=native_wanda",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.4",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.4,
+      "targets": [
+        0.4
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_wanda/Wanda/50%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_wanda",
+        "branch=native_wanda",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.5",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.5,
+      "targets": [
+        0.5
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_wanda/Wanda/60%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_wanda",
+        "branch=native_wanda",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.6",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.6,
+      "targets": [
+        0.6
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_wanda/Wanda/70%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_wanda",
+        "branch=native_wanda",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.7",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.7,
+      "targets": [
+        0.7
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_wanda/Wanda/80%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_wanda",
+        "branch=native_wanda",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.8",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.8,
+      "targets": [
+        0.8
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_wanda/Wanda/90%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_wanda",
+        "branch=native_wanda",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.9",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.9
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/0%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_osscar125m",
+        "branch=native_osscar",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.0,
+      "targets": [
+        0.0
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/10%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_osscar125m",
+        "branch=native_osscar",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.1",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.1,
+      "targets": [
+        0.1
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e9b943d7/bd326692"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/20%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_osscar125m",
+        "branch=native_osscar",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.2",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.2,
+      "targets": [
+        0.2
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/30%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_osscar125m",
+        "branch=native_osscar",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.3",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.3,
+      "targets": [
+        0.3
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/40%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_osscar125m",
+        "branch=native_osscar",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.4",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.4,
+      "targets": [
+        0.4
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/50%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_osscar125m",
+        "branch=native_osscar",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.5",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.5,
+      "targets": [
+        0.5
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/60%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_osscar125m",
+        "branch=native_osscar",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.6",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.6,
+      "targets": [
+        0.6
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/70%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_osscar125m",
+        "branch=native_osscar",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.7",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.7,
+      "targets": [
+        0.7
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/80%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_osscar125m",
+        "branch=native_osscar",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.8",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.8,
+      "targets": [
+        0.8
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/90%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt_osscar125m",
+        "branch=native_osscar",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.9",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.9
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt/LLM Surgeon/0%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_surgeon",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.0,
+      "targets": [
+        0.0
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt/LLM Surgeon/10%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_surgeon",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.1",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.1,
+      "targets": [
+        0.1
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/7032b395/1ae849ac"
+    },
+    {
+      "name": "opt/LLM Surgeon/20%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_surgeon",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.2",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.2,
+      "targets": [
+        0.2
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt/LLM Surgeon/30%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_surgeon",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.3",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.3,
+      "targets": [
+        0.3
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt/LLM Surgeon/40%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_surgeon",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.4",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.4,
+      "targets": [
+        0.4
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt/LLM Surgeon/50%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_surgeon",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.5",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.5,
+      "targets": [
+        0.5
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt/LLM Surgeon/60%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_surgeon",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.6",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.6,
+      "targets": [
+        0.6
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt/LLM Surgeon/70%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_surgeon",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.7",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.7,
+      "targets": [
+        0.7
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt/LLM Surgeon/80%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_surgeon",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.8",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.8,
+      "targets": [
+        0.8
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "opt/LLM Surgeon/90%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "args": [
+        "benchmark=opt",
+        "branch=native_surgeon",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.9",
+        "runtime.device=cuda:0",
+        "protocol=paper"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.9
+      ],
+      "cpu": false,
+      "minimum": 6144,
+      "status": "pending"
+    },
+    {
+      "name": "berman/Magnitude/10%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=magnitude",
+        "schedule=single_step",
+        "schedule.target=0.1",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.1,
+      "targets": [
+        0.1
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/194399aa/a643eff5"
+    },
+    {
+      "name": "berman/Magnitude/20%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=magnitude",
+        "schedule=single_step",
+        "schedule.target=0.2",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.2,
+      "targets": [
+        0.2
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 12.577149659395218,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/1ac73e95/e2c82af8"
+    },
+    {
+      "name": "berman/Magnitude/30%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=magnitude",
+        "schedule=single_step",
+        "schedule.target=0.3",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.3,
+      "targets": [
+        0.3
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 12.229440100491047,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/478fb176/23ab6863"
+    },
+    {
+      "name": "berman/Magnitude/40%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=magnitude",
+        "schedule=single_step",
+        "schedule.target=0.4",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.4,
+      "targets": [
+        0.4
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 12.329454538412392,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/c78ba166/5713497f"
+    },
+    {
+      "name": "berman/Magnitude/50%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=magnitude",
+        "schedule=single_step",
+        "schedule.target=0.5",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.5,
+      "targets": [
+        0.5
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 12.210819407366216,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/384172bf/c749505e"
+    },
+    {
+      "name": "berman/Magnitude/60%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=magnitude",
+        "schedule=single_step",
+        "schedule.target=0.6",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.6,
+      "targets": [
+        0.6
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 12.503319113515317,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/16608466/7002eef3"
+    },
+    {
+      "name": "berman/Magnitude/70%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=magnitude",
+        "schedule=single_step",
+        "schedule.target=0.7",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.7,
+      "targets": [
+        0.7
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 12.48998524993658,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e3dfc739/57ac8d6f"
+    },
+    {
+      "name": "berman/Magnitude/80%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=magnitude",
+        "schedule=single_step",
+        "schedule.target=0.8",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.8,
+      "targets": [
+        0.8
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 12.591881392523646,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/569e2e70/0b8b93d5"
+    },
+    {
+      "name": "berman/Magnitude/90%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=magnitude",
+        "schedule=single_step",
+        "schedule.target=0.9",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.9
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 12.44400161318481,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/9dc957ea/f2ae220c"
+    },
+    {
+      "name": "berman/Berman Fisher/10%",
+      "curve": "Berman Fisher",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=f_dist_iterative",
+        "schedule=single_step",
+        "schedule.target=0.1",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.1,
+      "targets": [
+        0.1
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/1e3180e6/aee40c1a"
+    },
+    {
+      "name": "berman/Berman Fisher/20%",
+      "curve": "Berman Fisher",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=f_dist_iterative",
+        "schedule=single_step",
+        "schedule.target=0.2",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.2,
+      "targets": [
+        0.2
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/9d6f1c8a/a412ebb2"
+    },
+    {
+      "name": "berman/Berman Fisher/30%",
+      "curve": "Berman Fisher",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=f_dist_iterative",
+        "schedule=single_step",
+        "schedule.target=0.3",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.3,
+      "targets": [
+        0.3
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/1efea6a4/31c42074"
+    },
+    {
+      "name": "berman/Berman Fisher/40%",
+      "curve": "Berman Fisher",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=f_dist_iterative",
+        "schedule=single_step",
+        "schedule.target=0.4",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.4,
+      "targets": [
+        0.4
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/8e1f6e46/be8aeda6"
+    },
+    {
+      "name": "berman/Berman Fisher/50%",
+      "curve": "Berman Fisher",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=f_dist_iterative",
+        "schedule=single_step",
+        "schedule.target=0.5",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.5,
+      "targets": [
+        0.5
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/53c862e3/7e6f8a8f"
+    },
+    {
+      "name": "berman/Berman Fisher/60%",
+      "curve": "Berman Fisher",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=f_dist_iterative",
+        "schedule=single_step",
+        "schedule.target=0.6",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.6,
+      "targets": [
+        0.6
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/1e549963/532b5462"
+    },
+    {
+      "name": "berman/Berman Fisher/70%",
+      "curve": "Berman Fisher",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=f_dist_iterative",
+        "schedule=single_step",
+        "schedule.target=0.7",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.7,
+      "targets": [
+        0.7
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/7c7015d1/c8e764da"
+    },
+    {
+      "name": "berman/Berman Fisher/80%",
+      "curve": "Berman Fisher",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=f_dist_iterative",
+        "schedule=single_step",
+        "schedule.target=0.8",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.8,
+      "targets": [
+        0.8
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/b5e25f33/d6979f9d"
+    },
+    {
+      "name": "berman/Berman Fisher/90%",
+      "curve": "Berman Fisher",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.scheme=f_dist_iterative",
+        "schedule=single_step",
+        "schedule.target=0.9",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.9
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/4e2830a9/d3c24add"
+    },
+    {
+      "name": "berman/CHITA/10%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.1",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.1,
+      "targets": [
+        0.1
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/4cf4bcb2/c782432b"
+    },
+    {
+      "name": "berman/CHITA/20%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.2",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.2,
+      "targets": [
+        0.2
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 67.49480499047786,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/0576f33f/ab1b9549"
+    },
+    {
+      "name": "berman/CHITA/30%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.3",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.3,
+      "targets": [
+        0.3
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 66.93782583251595,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/fa0f0497/d801d62c"
+    },
+    {
+      "name": "berman/CHITA/40%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.4",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.4,
+      "targets": [
+        0.4
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 66.33158694393933,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/2a4e50e0/83441103"
+    },
+    {
+      "name": "berman/CHITA/50%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.5",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.5,
+      "targets": [
+        0.5
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 64.37904529366642,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e5726174/a8136cac"
+    },
+    {
+      "name": "berman/CHITA/60%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.6",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.6,
+      "targets": [
+        0.6
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 62.50361593347043,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/15ab18d4/a3862559"
+    },
+    {
+      "name": "berman/CHITA/70%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.7",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.7,
+      "targets": [
+        0.7
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 60.52164895273745,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/74f02429/7451b75e"
+    },
+    {
+      "name": "berman/CHITA/80%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.8",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.8,
+      "targets": [
+        0.8
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 59.600626022554934,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/032d7007/08422aea"
+    },
+    {
+      "name": "berman/CHITA/90%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.9",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.9
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 58.48088424745947,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/6d3cd1d6/6d8c144a"
+    },
+    {
+      "name": "berman/CBS-S/10%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_cbs",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.1",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.1,
+      "targets": [
+        0.1
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e3071b7e/570754dd"
+    },
+    {
+      "name": "berman/CBS-S/20%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_cbs",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.2",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.2,
+      "targets": [
+        0.2
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 10.066159485839307,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/c76e0577/6df0a705"
+    },
+    {
+      "name": "berman/CBS-S/30%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_cbs",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.3",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.3,
+      "targets": [
+        0.3
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 11.608790528960526,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/2dd321ad/e5575d93"
+    },
+    {
+      "name": "berman/CBS-S/40%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_cbs",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.4",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.4,
+      "targets": [
+        0.4
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 12.791015860624611,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/66157339/89851684"
+    },
+    {
+      "name": "berman/CBS-S/50%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_cbs",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.5",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.5,
+      "targets": [
+        0.5
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 13.718919326551259,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/4d5be5ac/bd7c11c5"
+    },
+    {
+      "name": "berman/CBS-S/60%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_cbs",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.6",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.6,
+      "targets": [
+        0.6
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 14.16541173774749,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/18231f18/1932df34"
+    },
+    {
+      "name": "berman/CBS-S/70%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_cbs",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.7",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.7,
+      "targets": [
+        0.7
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 14.139724218286574,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/db0c6bb6/99757621"
+    },
+    {
+      "name": "berman/CBS-S/80%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_cbs",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.8",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.8,
+      "targets": [
+        0.8
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 15.375368035398424,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/49974fe7/fbf302c3"
+    },
+    {
+      "name": "berman/CBS-S/90%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_cbs",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "schedule=single_step",
+        "schedule.target=0.9",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.9
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 18.949531923048198,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/b3d91c69/65e2c161"
+    }
+  ],
+  "excluded": [
+    {
+      "curve": "Thrash et al. (2026)",
+      "status": "unavailable",
+      "targets": [
+        0.1,
+        0.2,
+        0.3,
+        0.4,
+        0.5,
+        0.6,
+        0.7,
+        0.8,
+        0.9
+      ],
+      "reason": "No official code release found in the paper or official repository searches."
+    }
+  ],
+  "attempts": [
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/10%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "target": 0.1,
+      "status": "done",
+      "seconds": 165.60712906252593,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/091dba7d/671cc1fe"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/10%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "target": 0.1,
+      "status": "done",
+      "seconds": 248.75284457206726,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e9b943d7/bd326692"
+    },
+    {
+      "name": "opt/LLM Surgeon/10%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "target": 0.1,
+      "status": "done",
+      "seconds": 5337.939429283142,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/7032b395/1ae849ac"
+    },
+    {
+      "name": "berman/weights-1/90%",
+      "curve": "weights-1",
+      "setting": "mnist",
+      "target": 0.9,
+      "status": "done",
+      "seconds": 10.314080508425832,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/fb156fe8/6b1a9220"
+    },
+    {
+      "name": "berman/weights-8/90%",
+      "curve": "weights-8",
+      "setting": "mnist",
+      "target": 0.9,
+      "status": "done",
+      "seconds": 60.80002200324088,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/d96b9a55/beb6944a"
+    },
+    {
+      "name": "berman/both-1/90%",
+      "curve": "both-1",
+      "setting": "mnist",
+      "target": 0.9,
+      "status": "done",
+      "seconds": 18.091608099639416,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/9b07df8d/8abb47e3"
+    },
+    {
+      "name": "berman/both-8/90%",
+      "curve": "both-8",
+      "setting": "mnist",
+      "target": 0.9,
+      "status": "done",
+      "seconds": 130.44508028496057,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/04d9f981/d2d980dc"
+    },
+    {
+      "name": "berman/Magnitude/20%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "target": 0.2,
+      "status": "done",
+      "seconds": 12.577149659395218,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/1ac73e95/e2c82af8"
+    },
+    {
+      "name": "berman/Magnitude/30%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "target": 0.3,
+      "status": "done",
+      "seconds": 12.229440100491047,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/478fb176/23ab6863"
+    },
+    {
+      "name": "berman/Magnitude/40%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "target": 0.4,
+      "status": "done",
+      "seconds": 12.329454538412392,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/c78ba166/5713497f"
+    },
+    {
+      "name": "berman/Magnitude/50%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "target": 0.5,
+      "status": "done",
+      "seconds": 12.210819407366216,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/384172bf/c749505e"
+    },
+    {
+      "name": "berman/Magnitude/60%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "target": 0.6,
+      "status": "done",
+      "seconds": 12.503319113515317,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/16608466/7002eef3"
+    },
+    {
+      "name": "berman/Magnitude/70%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "target": 0.7,
+      "status": "done",
+      "seconds": 12.48998524993658,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e3dfc739/57ac8d6f"
+    },
+    {
+      "name": "berman/Magnitude/80%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "target": 0.8,
+      "status": "done",
+      "seconds": 12.591881392523646,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/569e2e70/0b8b93d5"
+    },
+    {
+      "name": "berman/Magnitude/90%",
+      "curve": "Magnitude",
+      "setting": "mnist",
+      "target": 0.9,
+      "status": "done",
+      "seconds": 12.44400161318481,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/9dc957ea/f2ae220c"
+    },
+    {
+      "name": "berman/CHITA/20%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "target": 0.2,
+      "status": "done",
+      "seconds": 67.49480499047786,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/0576f33f/ab1b9549"
+    },
+    {
+      "name": "berman/CHITA/30%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "target": 0.3,
+      "status": "done",
+      "seconds": 66.93782583251595,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/fa0f0497/d801d62c"
+    },
+    {
+      "name": "berman/CHITA/40%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "target": 0.4,
+      "status": "done",
+      "seconds": 66.33158694393933,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/2a4e50e0/83441103"
+    },
+    {
+      "name": "berman/CHITA/50%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "target": 0.5,
+      "status": "done",
+      "seconds": 64.37904529366642,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e5726174/a8136cac"
+    },
+    {
+      "name": "berman/CHITA/60%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "target": 0.6,
+      "status": "done",
+      "seconds": 62.50361593347043,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/15ab18d4/a3862559"
+    },
+    {
+      "name": "berman/CHITA/70%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "target": 0.7,
+      "status": "done",
+      "seconds": 60.52164895273745,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/74f02429/7451b75e"
+    },
+    {
+      "name": "berman/CHITA/80%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "target": 0.8,
+      "status": "done",
+      "seconds": 59.600626022554934,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/032d7007/08422aea"
+    },
+    {
+      "name": "berman/CHITA/90%",
+      "curve": "CHITA",
+      "setting": "mnist",
+      "target": 0.9,
+      "status": "done",
+      "seconds": 58.48088424745947,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/6d3cd1d6/6d8c144a"
+    },
+    {
+      "name": "berman/CBS-S/20%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "target": 0.2,
+      "status": "done",
+      "seconds": 10.066159485839307,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/c76e0577/6df0a705"
+    },
+    {
+      "name": "berman/CBS-S/30%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "target": 0.3,
+      "status": "done",
+      "seconds": 11.608790528960526,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/2dd321ad/e5575d93"
+    },
+    {
+      "name": "berman/CBS-S/40%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "target": 0.4,
+      "status": "done",
+      "seconds": 12.791015860624611,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/66157339/89851684"
+    },
+    {
+      "name": "berman/CBS-S/50%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "target": 0.5,
+      "status": "done",
+      "seconds": 13.718919326551259,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/4d5be5ac/bd7c11c5"
+    },
+    {
+      "name": "berman/CBS-S/60%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "target": 0.6,
+      "status": "done",
+      "seconds": 14.16541173774749,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/18231f18/1932df34"
+    },
+    {
+      "name": "berman/CBS-S/70%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "target": 0.7,
+      "status": "done",
+      "seconds": 14.139724218286574,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/db0c6bb6/99757621"
+    },
+    {
+      "name": "berman/CBS-S/80%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "target": 0.8,
+      "status": "done",
+      "seconds": 15.375368035398424,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/49974fe7/fbf302c3"
+    },
+    {
+      "name": "berman/CBS-S/90%",
+      "curve": "CBS-S",
+      "setting": "mnist",
+      "target": 0.9,
+      "status": "done",
+      "seconds": 18.949531923048198,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/b3d91c69/65e2c161"
+    },
+    {
+      "name": "opt/weights-1/90%",
+      "curve": "weights-1",
+      "setting": "opt125m",
+      "target": 0.9,
+      "status": "done",
+      "seconds": 745.1470630187541,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e0889ff0/f508381b"
+    }
+  ],
+  "eta": {
+    "estimated_remaining_seconds": 89084.526560002,
+    "unmeasured_curves": [],
+    "basis": "Native integration timings; historical internal multi-step timings; serial execution. GPU waits excluded."
+  },
+  "updated_at": "2026-12-07T13:38:56+00:00",
+  "profile_failures": [
+    "sparsegpt",
+    "wanda"
+  ]
+}

@@ -1,0 +1,17 @@
+# Uses the pinned CHITA environment; the original torch 1.5 environment predates this GPU.
+name: cbs
+channels: [pytorch, conda-forge]
+dependencies:
+- python=3.9
+- pip
+- pip:
+  - torch==1.12.1
+  - torchvision==0.13.1
+  - numpy==1.21.6
+  - scikit-learn==1.0.2
+  - matplotlib==3.7.5
+  - tqdm==4.66.1
+  - tensorboard==2.10.1
+  - six==1.17.0
+  - pyyaml
+  - future

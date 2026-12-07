@@ -141,7 +141,7 @@ def discover(model, available=None):
         parent = model.get_submodule(prefix.rpartition('.')[0]) if prefix else model
         norm = getattr(parent, 'input_layernorm' if rotary else 'self_attn_layer_norm', None)
         constants = None
-        if norm is not None and (rotary or getattr(parent, 'do_layer_norm_before', False)):
+        if getattr(norm, 'weight', None) is not None and (rotary or getattr(parent, 'do_layer_norm_before', False)):
             index = norm.weight.detach().eq(0).nonzero().flatten()
             bias = getattr(norm, 'bias', None)
             constants = index, norm.weight.detach().new_zeros(len(index)) if bias is None else bias.detach()[index]

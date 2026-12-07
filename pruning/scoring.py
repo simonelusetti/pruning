@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 import math
 import torch
-from pruning.candidates.structures import FixedCondition, condition_groups, structure_pool
+from pruning.candidates.structures import Assignment, FixedCondition, condition_groups, structure_pool
 from pruning.candidates.attention import attention_rewrites
 from pruning.candidates.sharing import EqualityCondition, rewrites
 from pruning.curvature.kfac import load_metric
-from pruning.curvature.solve import conjugate_gradient, dot
+from pruning.curvature.solve import conjugate_gradient, dot, project_null
 from pruning.state import ParameterSnapshot
 from pruning import constraints
 
@@ -76,6 +77,19 @@ def constraint_costs_for(constraint, value, metric):
         return structure_costs(rows @ moments, rows, weights, constraint)
     weights = blocks(metric.inverses[constraint.name][0], constraint.index)
     return structure_costs(b @ value, value, weights, constraint)
+
+
+def subspace_assignment(name, axis, index, direction, *, parameters, metric, fan=None):
+    value = parameters[name]
+    index = index.to(value.device)
+    inverse = metric.inverses[name][1 if axis == 0 else 0][index[:, None], index]
+    if axis == 0:
+        target = value[index].clone()
+        width = target.shape[1] if fan is None else fan
+        target[:, :width] = project_null(target[:, :width], direction, inverse)
+    else:
+        target = project_null(value[:, index].T, direction, inverse).T
+    return Assignment(name, axis, index, target)
 
 
 def fixed_cost(condition, parameters, metric):
@@ -161,7 +175,8 @@ def score(parameters, units, store, *, device, mode, damage, sharing, extended=F
             scope = constraints.connected(names, unit_for, parameters.edges)
             metric = load_metric(store, scope, device=device)
             values = {name: parameters.values[name].to(device) for name in scope}
-            price_rewrites(scope, attention_rewrites(values, group), values, metric)
+            assign = partial(subspace_assignment, parameters=values, metric=metric)
+            price_rewrites(scope, attention_rewrites(values, group, assign), values, metric)
         connected = constraints.closure(names, parameters.edges)
         scope = [name for name in parameters.values if name in connected]
         metric = load_metric(store, scope, device=device, live=parameters.live)
@@ -178,9 +193,19 @@ def score(parameters, units, store, *, device, mode, damage, sharing, extended=F
                     device=state_device, dtype=torch.float64) for index, condition in alternatives])
                 for alternatives in condition_groups(structures[names])]
     del metric
-    for rewrite in rewrites(parameters, sharing):
+    sharing_groups = {}
+    for position, rewrite in enumerate(rewrites(parameters, sharing)):
         names = constraints.connected((part.name for edge in rewrite.condition.edges for part in edge), unit_for, parameters.edges)
+        sharing_groups.setdefault(names, []).append((position, rewrite.cpu()))
+    sharing_prices = []
+    for names, proposals in sharing_groups.items():
         metric = load_metric(store, names, device=device)
         values = {name: parameters.values[name].to(device) for name in names}
-        price_rewrites(names, (rewrite,), values, metric)
+        for position, rewrite in proposals:
+            price = float(equality_cost(rewrite.condition, values, metric))
+            if math.isfinite(price):
+                sharing_prices.append((position, (names, rewrite, price)))
+        del metric, values
+    # Scope grouping reuses inverses; restore proposal order to preserve ranking ties.
+    priced_rewrites.extend(proposal for _, proposal in sorted(sharing_prices, key=lambda item: item[0]))
     return ScoredCandidates(parameters, units, scalar_costs, structures, joint_costs, priced_rewrites, mode != 'structure')

@@ -23,7 +23,7 @@ from pruning.results import legend_settings
 
 
 FAMILIES = ("weights", "both", "structure", "sparsegpt", "wanda", "flap", "berman",
-            "slicegpt", "llm_pruner", "osscar", "chita")
+            "slicegpt", "llm_pruner", "osscar", "chita", "magnitude", "cbs", "surgeon")
 VARIANTS = {"cold": ["#0072b2", "#6656b7", "#009aa6", "#47a5db", "#293f75", "#7a8cda", "#006b65", "#5b7790"],
             "warm": ["#d55e00", "#b22222", "#c58d00", "#ee8646", "#86502d", "#de5a42", "#a65b00", "#bc704a"],
             "neutral": ["#111111", "#737373", "#454545", "#999999"]}
@@ -68,7 +68,7 @@ def styles(names):
     return colors
 
 
-def plot(runs, output: Path, title: str, metric="removed"):
+def plot(runs, output: Path, title: str, metric="removed", *, axis=None):
     """Loss against removed parameters or measured resources of the executable inference representation."""
     if not runs:
         return False
@@ -105,7 +105,11 @@ def plot(runs, output: Path, title: str, metric="removed"):
             reference = dense[resource]
         return 100 * (1 - inference[resource] / reference) if reference is not None else None
 
-    figure, axis = plt.subplots(figsize=(13, 8))
+    embedded = axis is not None
+    if embedded:
+        figure = axis.figure
+    else:
+        figure, axis = plt.subplots(figsize=(13, 8))
     colors, margins, series = styles(runs), set(), []
     for name, (run, result) in runs.items():
         rows = [row for row in result["curve"] if "heldout_damage_percent" in row and coordinate(row, result) is not None]
@@ -128,7 +132,11 @@ def plot(runs, output: Path, title: str, metric="removed"):
                 reason = "no accepted points with matching loss, workload and memory accounting"
             print(f"{output}: omitted {name}: {reason}")
     if not series:
-        plt.close(figure)
+        if embedded:
+            axis.text(.5, .5, 'Awaiting completed measurements', ha='center', transform=axis.transAxes)
+            axis.set_xlabel('Total model parameters removed (%)' if metric=='removed' else 'Peak inference memory saved (%)')
+        else:
+            plt.close(figure)
         return False
     accepted_damage = [row["heldout_damage_percent"] for _, _, good, _ in series for row in good]
     top = max(6.5, 130 * max(margins) if margins else 1.1 * max(accepted_damage))
@@ -160,7 +168,15 @@ def plot(runs, output: Path, title: str, metric="removed"):
                 axis.annotate(f"{value:.1f}%", (x[pruned[0]], top), textcoords="offset points", xytext=(6, -4),
                               fontsize=8, color=colors[name], annotation_clip=False)
             continue
-        axis.plot(x, [float('nan') if failed else value for value, failed in zip(damage, fallback)],
+        line_x, line_y = [], []
+        missing=set(result.get('paper_expected_targets',()))-{row['target_sparsity'] for row in good}
+        previous=-1.
+        for coordinate_,value,failed,row in zip(x,damage,fallback,good):
+            if any(previous < target < row['target_sparsity'] for target in missing):
+                line_x.append(float('nan'));line_y.append(float('nan'))
+            line_x.append(coordinate_);line_y.append(float('nan') if failed else value)
+            previous=row['target_sparsity']
+        axis.plot(line_x, line_y,
                   marker="s" if "multi-step" in name else "o", markersize=3.5, linewidth=2,
                   linestyle=style, color=colors[name], label=name)
         if any(fallback):
@@ -188,8 +204,43 @@ def plot(runs, output: Path, title: str, metric="removed"):
     axis.set_axisbelow(True)
     for side in ("top", "right"):
         axis.spines[side].set_visible(False)
-    # One legend column per branch: a bold header, then the settings that distinguish its curves.
-    handles = dict(zip(*reversed(axis.get_legend_handles_labels())))
+    if fallback_shown:
+        axis.legend([plt.Line2D([], [], marker='D', markerfacecolor='none', color='#555555', linestyle='none')],
+                    ['Fallback representation'], loc='lower right', fontsize=8)
+    if embedded:
+        return True
+    depth=add_legend(figure, runs, dict(zip(*reversed(axis.get_legend_handles_labels()))))
+    figure.suptitle(title, fontsize=14, fontweight="bold")
+    figure.tight_layout(rect=(0, 0, 1, .94 - .034 * (depth + 1)))
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=output.parent, suffix=output.suffix, delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        figure.savefig(temporary, dpi=160)
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+        plt.close(figure)
+    print(output)
+    return True
+
+
+def add_legend(figure, runs, handles, *, paper=False):
+    if paper:
+        names={'weights':'Individual weights','both':'Mixed candidates','sparsegpt':'SparseGPT',
+               'slicegpt':'SliceGPT','wanda':'Wanda','osscar':'OSSCAR','surgeon':'LLM Surgeon',
+               'magnitude':'Magnitude','berman':'Berman Fisher','chita':'CHITA++','cbs':'CBS-S'}
+        entries=[]
+        for name in ordered(handles):
+            run,result=runs[name]
+            label=names.get(family(name),family(name))
+            if family(name) in OURS:
+                count=run.experiment.config.branch.substeps
+                label+=f' · {count} substep'+('s' if count!=1 else '')
+            entries.append((handles[name],label))
+        figure.legend(*zip(*entries),loc='upper center',bbox_to_anchor=(.5,.92),ncol=3,
+                      fontsize=9,frameon=False,handlelength=2.2,columnspacing=2.)
+        return 3
     columns = {}
     for name in ordered(handles):
         columns.setdefault(family(name), []).append(name)
@@ -207,22 +258,43 @@ def plot(runs, output: Path, title: str, metric="removed"):
                            frameon=False, handlelength=1.6, columnspacing=1.8)
     for text in legend.get_texts()[::depth + 1]:
         text.set_fontweight("bold")
-    if fallback_shown:
-        axis.legend([plt.Line2D([], [], marker='D', markerfacecolor='none', color='#555555', linestyle='none')],
-                    ['Fallback representation'], loc='lower right', fontsize=8)
-    figure.suptitle(title, fontsize=14, fontweight="bold")
-    figure.tight_layout(rect=(0, 0, 1, .94 - .034 * (depth + 1)))
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=output.parent, suffix=output.suffix, delete=False) as handle:
-        temporary = Path(handle.name)
-    try:
-        figure.savefig(temporary, dpi=160)
-        temporary.replace(output)
-    finally:
-        temporary.unlink(missing_ok=True)
-        plt.close(figure)
-    print(output)
-    return True
+    return depth
+
+
+def paper_figures(store):
+    from pruning.results import paper_runs
+    for setting,title in (('opt125m','OPT-125M · WikiText-2 test · context 2048'),('mnist','SimpleNN · MNIST')):
+        runs=paper_runs(store,setting)
+        figure,axes=plt.subplots(1,2,figsize=(11,5),sharey=True)
+        limits=[]
+        for axis,metric in zip(axes,('removed','memory')):
+            plot(runs, store/'plots/paper'/f'{setting}.png',title,metric,axis=axis)
+            limits.append(axis.get_ylim())
+        axes[0].set_ylim(min(v[0] for v in limits),max(v[1] for v in limits))
+        axes[1].set_ylabel('')
+        axes[0].set_ylabel('Held-out loss increase (%)')
+        handles={name:handle for axis in axes for handle,name in zip(*axis.get_legend_handles_labels())}
+        colors=styles(runs)
+        for name in runs:
+            handles.setdefault(name,plt.Line2D([],[],color=colors[name],linestyle='--',label=name))
+        depth=add_legend(figure,runs,handles,paper=True)
+        figure.suptitle(title,fontsize=14,fontweight='bold')
+        incomplete=[]
+        for name,(_,result) in runs.items():
+            pending=[target for target,status in result['paper_status'] if status not in {'done','reused'}]
+            if pending:incomplete.append(f"{result['paper_label']}: {len(pending)} pending/failed")
+        if incomplete:figure.text(.5,.015,textwrap.fill('; '.join(incomplete),160),ha='center',fontsize=8)
+        figure.tight_layout(rect=(0,.06 if incomplete else 0,1,.94-.034*(depth+1)))
+        output=store/'plots/paper'/f'{setting}.png'
+        output.parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=output.parent,suffix='.png',delete=False) as handle:
+            temporary=Path(handle.name)
+        try:
+            figure.savefig(temporary,dpi=240);temporary.replace(output)
+        finally:
+            temporary.unlink(missing_ok=True);plt.close(figure)
+        print(output)
+
 
 
 def main():
@@ -230,6 +302,7 @@ def main():
     parser.add_argument("setting", nargs="?", help="A setting directory name; default: every setting")
     parser.add_argument("--run", type=Path, help="Completed Forge run directory; defaults to FORGE_RUN_PATH")
     parser.add_argument("--store", type=Path)
+    parser.add_argument("--paper", action="store_true", help="Two-panel paper figures from the curated queue")
     parser.add_argument("--include-running", action="store_true")
     args = parser.parse_args()
     if os.environ.get("FORGE_STATUS") == "failed":
@@ -242,6 +315,9 @@ def main():
             default = ROOT / "outputs"
             args.store = default if trigger.is_relative_to((default / "xps").resolve()) else trigger.parents[2]
     store = (args.store or ROOT / "outputs").resolve()
+    if args.paper:
+        paper_figures(store)
+        return
     if trigger is not None:
         run = ExperimentStore(store).load_run(trigger.parent.name, trigger.name)
         if run.status != "done" and not args.include_running:

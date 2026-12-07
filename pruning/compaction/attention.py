@@ -85,8 +85,9 @@ class HeadGroup(nn.Module):
                 value = F.pad(value, (0, width - self.v_width))
                 # contiguous() leaves singleton-head strides of one, which fused kernels reject.
                 query, key, value = (tensor.view(batch, self.heads, length, width) for tensor in (query, key, value))
-                output = F.scaled_dot_product_attention(query, key, value, attn_mask=mask,
-                                                       is_causal=mask is None, scale=1.)[..., :self.v_width]
+                # Cancel SDPA's default scaling; torch 2.0 has no explicit scale argument.
+                output = F.scaled_dot_product_attention(query * width ** .5, key, value, attn_mask=mask,
+                                                       is_causal=mask is None)[..., :self.v_width]
             else:
                 output = self.aggregate(query @ key.transpose(-1, -2), value, mask)
         else:

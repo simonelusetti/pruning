@@ -1,0 +1,8 @@
+name: native
+options:
+  program: surgeon
+  allow_version_mismatch: false
+  shots: 40
+label: native_surgeon
+execution: single_step
+sparsity: 0.5

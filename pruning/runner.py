@@ -17,7 +17,7 @@ from pruning.candidates.structures import Assignment, solve_units
 from pruning import constraints
 from pruning.evaluation import loss_change
 from pruning.profiling import measure_problem
-from pruning.results import Recorder
+from pruning.results import Recorder, current_generation
 
 
 def label(branch, *, language=False):
@@ -294,12 +294,14 @@ def run_experiment(cfg, run):
     branch = OmegaConf.merge(OmegaConf.to_container(cfg.branch, resolve=True),
                              {"options": options, 'sharing': cfg.get('sharing', {})})
     method = Pruner(problem, branch, sampling=cfg.sampling)
-    metadata["experiment_generation"] = "constraint-resolution-v1"
+    metadata["experiment_generation"] = current_generation(cfg)
     metadata['sharing_implementation'] = 'linear-equalities-v3'
     metadata['resolution_implementation'] = 'original-coordinates-v1'
     metadata['canonicalization_implementation'] = 'shared-effects-v1'
     if method.extended:
         metadata["constraint_implementation"] = "composed-realizations-v1"
+        if metadata["experiment_generation"] == "fisher-targets-v1":
+            metadata["constraint_implementation"] = "fisher-projected-realizations-v1"
     if method.canonicalization:
         metadata["bias_bookkeeping"] = "folded-v1"
     if cfg.benchmark.family in {"opt", "llama"}:

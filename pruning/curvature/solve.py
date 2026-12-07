@@ -5,6 +5,14 @@ import math
 import torch
 
 
+def project_null(value, direction, inverse):
+    """Minimum-metric change enforcing direction.T @ value = 0; inverse is the marginal inverse metric."""
+    weight, basis, current = inverse.double(), direction.double(), value.double()
+    response = weight @ basis
+    correction = response @ torch.linalg.solve(basis.T @ response, basis.T @ current)
+    return (current - correction).to(value)
+
+
 def dot(first, second, chunk=1 << 22):
     """Sum of elementwise products, accumulated in float64 over chunks so no full-size temporary is made."""
     total = 0.

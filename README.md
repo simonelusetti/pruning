@@ -65,7 +65,7 @@ All modes use model-reference K-FAC/Fisher damage and full compensation. Global 
 
 Defaults are individual candidates, one substep per step, additive structural damage (`sum`), module curvature off and sharing off. Request `constraint` damage and between-substep curvature refresh explicitly when you want them.
 
-A structural condition describes a parameter change; its associated canonicalization determines what becomes redundant. Candidates are compared by damage relative to additional parameters freed. Supported effects include ordinary neurons, gated-MLP channels, attention dimensions and heads, plus finite attention identities. This is approximate curvature-based selection, not an exact global loss optimizer or a claim of a submodular guarantee for every current move.
+A structural condition describes a parameter change; its associated canonicalization determines what becomes redundant. Candidates are compared by damage relative to additional parameters freed. Supported effects include ordinary neurons, gated-MLP channels, attention dimensions and heads, plus finite attention identities. This is approximate curvature-based selection, not an exact global loss optimizer or a claim of a submodular guarantee for every current move. Finite attention candidates keep their chosen null subspaces and bias-preservation requirements; scoring computes minimum-K-FAC targets within those requirements. Choosing the subspaces remains heuristic. Language-model runs with these constructions use implementation generation `fisher-targets-v1`.
 
 | Setting | Purpose |
 | --- | --- |
@@ -151,6 +151,7 @@ Output equivalence is checked before profiling, with TF32 disabled consistently 
 forge metrics benchmark.name=berman
 python -m pruning.plot_results
 python -m pruning.plot_results mnist_chita
+python -m pruning.plot_results --paper
 python -m pruning.sweeps inventory
 ```
 

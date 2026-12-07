@@ -1,0 +1,18 @@
+name: surgeon
+channels: [pytorch, nvidia, conda-forge]
+dependencies:
+- python=3.9
+- pip
+- pip:
+  - torch==2.1.0
+  - transformers==4.34.1
+  - datasets==2.14.6
+  - numpy==1.24.1
+  - pyarrow==14.0.2
+  - huggingface-hub==0.17.3
+  - accelerate==0.24.1
+  - tensorboard
+  - sentencepiece
+  - psutil==5.9.6
+  - pynvml==11.5.0
+  - mwparserfromhell

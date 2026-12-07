@@ -14,7 +14,6 @@ def measure(jobs, inputs_path, device):
     import torch
     from pruning.checkpoints import load_checkpoint
     from pruning.profiling import IMPLEMENTATION, measure_model
-    from pruning.baselines.native_reference import measure_reference
 
     inputs = load_checkpoint(inputs_path)
     digest = hashlib.sha256(inputs.numpy().tobytes()).hexdigest()
@@ -23,6 +22,7 @@ def measure(jobs, inputs_path, device):
         torch.set_num_threads(job['threads'])
         root = Path(job['run'])
         settings, policy = job['profiling'], job['compaction']
+        forward_kwargs = job.get('forward_kwargs', {'use_cache': False})
         profile = {'implementation': IMPLEMENTATION, 'inputs_source': inputs_path,
                    'input_sha256': digest, 'points': {}}
         hardware = torch.cuda.get_device_name(device) if torch.device(device).type == 'cuda' else 'cpu'
@@ -41,6 +41,7 @@ def measure(jobs, inputs_path, device):
             temporary.replace(output)
 
         if job['native']:
+            from pruning.baselines.native_reference import measure_reference
             if key not in references:
                 references[key] = measure_reference(job['model'], inputs, {'compaction': policy, 'profiling': settings}, device)
             profile['bare_inference'] = references[key]
@@ -57,7 +58,7 @@ def measure(jobs, inputs_path, device):
             else:
                 payload = load_checkpoint(root / artifact)
                 model = payload['model'].eval().requires_grad_(False)
-                result = measure_model(model, (inputs,), {'use_cache': False}, device, policy, settings)
+                result = measure_model(model, (inputs,), forward_kwargs, device, policy, settings)
                 del model, payload
                 gc.collect()
                 if target == 0 and not job['native']:

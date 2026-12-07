@@ -1,0 +1,4 @@
+defaults:
+- opt
+- _self_
+name: opt_paper_slicegpt

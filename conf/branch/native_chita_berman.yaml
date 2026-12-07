@@ -1,0 +1,7 @@
+defaults:
+- native_chita
+- _self_
+options:
+  num_iterations: 5
+  l2: 1.0
+  base_level: 0.1

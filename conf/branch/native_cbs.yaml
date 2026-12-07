@@ -1,0 +1,12 @@
+name: native
+options:
+  program: cbs
+  allow_version_mismatch: false
+  max_iterations: 100
+  threshold: 0.0001
+  range: 10
+  max_no_match: 20
+  magnitude_perturbations: 10
+label: native_cbs
+execution: single_step
+sparsity: 0.5

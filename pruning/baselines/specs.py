@@ -133,3 +133,37 @@ SPECS = {
         "versions": {"torch": "2.8.0", "torchvision": "0.23.0", "nngeometry": "0.4"},
     },
 }
+
+# Controlled paper comparisons keep the original presets and source revisions intact.
+VARIANTS = {
+    ('wanda', 'opt_wanda'): {'model': 'facebook/opt-125m', 'script': 'main_opt.py'},
+    ('osscar', 'opt_osscar125m'): {'model': 'facebook/opt-125m', 'dataset': 'c4',
+                                'calibration_split': 'train'},
+    ('slicegpt', 'opt_paper_slicegpt'): {'dataset': 'c4', 'nsamples': 128, 'seed': 0},
+    ('chita', 'berman'): {'model': 'SimpleNN (784-64-64-10)',
+                        'checkpoint': 'outputs/checkpoints/berman/simplenn_mnist_official.pt'},
+}
+SPECS['surgeon'] = {
+    'url': 'https://github.com/Qualcomm-AI-research/llm-surgeon.git',
+    'commit': '726734425b6866782048877bac0c0d90e8cb36b3',
+    'paper': 'The LLM Surgeon', 'script': 'surgeon.py',
+    'python': 'outputs/envs/surgeon/bin/python', 'model': 'facebook/opt-125m',
+    'dataset': 'c4', 'nsamples': 128, 'seqlen': 2048, 'seed': 0,
+    'evaluation': {'datasets': ['wikitext2_test'], 'context': 2048},
+    'reference': 'https://github.com/Qualcomm-AI-research/llm-surgeon/blob/main/scripts/structured/surgeon.sh',
+    'versions': {'torch': '2.1.0', 'transformers': '4.34.1', 'datasets': '2.14.6', 'numpy': '1.24.1'},
+}
+SPECS['cbs'] = {
+    'url': 'https://github.com/yuxwind/CBS.git',
+    'commit': '612aec80adf3ba5129f574e7d23d6b73476f8a79',
+    'paper': 'The Combinatorial Brain Surgeon: Pruning Weights That Cancel One Another in Neural Networks',
+    'script': 'main.py', 'python': 'outputs/envs/chita/bin/python',
+    'model': 'SimpleNN (784-64-64-10)', 'dataset': 'mnist', 'nsamples': 1000, 'seed': 0,
+    'evaluation': {'datasets': ['mnist_test'], 'examples': 10000},
+    'reference': 'https://proceedings.mlr.press/v162/yu22f.html (CBS-S; Appendix C, Table 6)',
+    'versions': {'torch': '1.12.1', 'torchvision': '0.13.1', 'numpy': '1.21.6'},
+}
+
+
+def native_spec(program, benchmark):
+    return {**SPECS[program], **VARIANTS.get((program, benchmark), {})}

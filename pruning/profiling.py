@@ -181,6 +181,7 @@ def measure_model(model, args, kwargs, device, compaction, settings):
               'compaction_policy': dict(compaction),
               "torch_version": torch.__version__, "workload": {
         "device": str(device), "dtype": settings["dtype"], "input_shapes": [list(value.shape) for value in args],
+        'input_sha256': hashlib.sha256(args[0].detach().contiguous().view(torch.uint8).cpu().numpy().tobytes()).hexdigest(),
         'device_name': torch.cuda.get_device_name(device) if device.type == 'cuda' else 'cpu',
         'matmul_precision': 'ieee',
         "use_cache": kwargs.get("use_cache", False), "batch_size": len(args[0])}}
