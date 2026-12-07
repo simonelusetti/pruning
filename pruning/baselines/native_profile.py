@@ -58,7 +58,7 @@ def record_mnist(models, test_dataset, criterion, accuracy=None):
                           batch_size=settings["profiling"]["batch_size"],
                           generator=torch.Generator().manual_seed(0))))[0]
             row["inference"] = measure_model(model, (inputs,), {}, device,
-                                             settings["compaction"], settings["profiling"])
+                                             None, settings["profiling"])
         rows.append(row)
     (output / "mnist.json").write_text(json.dumps(rows))
     return rows
@@ -194,7 +194,7 @@ def main():
                    metadata={"program": program, "target_sparsity": float(os.environ["PRUNING_CHECKPOINT_TARGET"])})
     if "PRUNING_INFERENCE" in os.environ:
         measurement = measure_model(model, (inputs,), {"use_cache": False}, "cuda:0",
-                                    settings["compaction"], settings["profiling"])
+                                    None, settings["profiling"])
         Path(os.environ["PRUNING_INFERENCE_OUTPUT"]).write_text(json.dumps(measurement))
 
 

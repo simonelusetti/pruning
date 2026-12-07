@@ -19,7 +19,7 @@ def measure_reference(model_name, inputs, settings, device="cuda:0", attention_b
         model = AutoModelForCausalLM.from_pretrained(
             model_name, cache_dir=MODEL_CACHE, torch_dtype=getattr(torch, settings["profiling"]["dtype"]), **options).eval()
         result = measure_model(model, (inputs,), {"use_cache": False}, device,
-                               settings["compaction"], settings["profiling"])
+                               None, settings["profiling"])
     result.update(reference_kind="bare_model", model=model_name)
     return result
 

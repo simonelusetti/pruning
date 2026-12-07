@@ -105,6 +105,8 @@ def plot(runs, output: Path, title: str, metric="removed", *, axis=None):
         inference = row.get("inference", {})
         if inference.get("status") != "ok":
             return None
+        if result.get('source_commit') and inference.get('backend') != 'native':
+            return None
         key = resource_signature(inference)
         reference = references[id(result)].get(key, shared.get(key))
         dense = row.get("_dense_inference", {})

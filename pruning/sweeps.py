@@ -258,21 +258,24 @@ def paper_profiles(manifest, stop_file=None):
     from pruning.profiling import IMPLEMENTATION
     groups = {}
     database = ExperimentStore(OUTPUTS)
-    for path in dict.fromkeys(j['run_path'] for j in manifest['jobs'] if j['status'] == 'reused'):
+    for path in dict.fromkeys(j['run_path'] for j in manifest['jobs']
+                              if j['status'] in {'reused', 'done'}):
         path = Path(path)
         run = database.load_run(path.parent.name, path.name)
+        cfg = OmegaConf.merge(run.experiment.config, {'runtime': run.config})
+        if cfg.branch.name != 'native':
+            continue
         result = load_result(run)
         points = {p['model_artifact']: p['target_sparsity'] for p in result['curve']
                   if p.get('model_artifact') and p.get('inference', {}).get('implementation') != IMPLEMENTATION}
         if not points:
             continue
-        cfg = OmegaConf.merge(run.experiment.config, {'runtime': run.config})
         language = cfg.benchmark.family in {'opt', 'llama'}
         job = {'run': str(path), 'points': points, 'native': language,
                'model': cfg.benchmark.get('model', cfg.benchmark.name), 'threads': cfg.runtime.threads,
                'forward_kwargs': {'use_cache': False} if language else {},
                'input_shape': result['curve'][-1]['inference']['workload']['input_shapes'][0],
-               **{k: OmegaConf.to_container(cfg[k], resolve=True) for k in ('profiling', 'compaction')}}
+               'profiling': OmegaConf.to_container(cfg.profiling, resolve=True), 'compaction': None}
         program = cfg.branch.options.program
         groups.setdefault((program, language), []).append((cfg, job))
     cache = OUTPUTS / 'cache/profiling'

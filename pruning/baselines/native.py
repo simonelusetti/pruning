@@ -156,8 +156,7 @@ def prepare_native(cfg, program):
                PRUNING_NATIVE_DEVICE="cuda:0" if str(cfg.runtime.device).startswith("cuda") else "cpu",
                PYTHONPATH=os.pathsep.join(paths))
     if cfg.get("profiling", {}).get("enabled", False):
-        env["PRUNING_INFERENCE"] = json.dumps({key: OmegaConf.to_container(cfg[key], resolve=True)
-                                               for key in ("compaction", "profiling")})
+        env["PRUNING_INFERENCE"] = json.dumps({"profiling": OmegaConf.to_container(cfg.profiling, resolve=True)})
     else:
         env.pop("PRUNING_INFERENCE", None)
     metadata = {"source_commit": head, "package_versions": versions, "version_mismatches": mismatches,

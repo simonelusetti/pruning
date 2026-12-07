@@ -166,7 +166,7 @@ def profile(model, args, kwargs, device):
 
 @torch.no_grad()
 def measure_model(model, args, kwargs, device, compaction, settings):
-    """At a step boundary, canonicalize and compact a copy; preserve the bare model and all pruning state."""
+    """Measure an inference copy; a null compaction policy preserves its native representation."""
     if not settings.get("enabled", True):
         return {"status": "disabled"}
     device = torch.device(device)
@@ -177,11 +177,12 @@ def measure_model(model, args, kwargs, device, compaction, settings):
     tolerances = {torch.float64: (1e-7, 1e-9), torch.float32: (1e-4, 1e-4)}.get(dtype, (2e-2, 2e-2))
     rtol = settings.get("rtol") if settings.get("rtol") is not None else tolerances[0]
     atol = settings.get("atol") if settings.get("atol") is not None else tolerances[1]
-    result = {"status": "error", "backend": compaction["backend"], "implementation": IMPLEMENTATION,
-              'compaction_policy': dict(compaction),
+    result = {"status": "error", "backend": compaction["backend"] if compaction is not None else "native",
+              "implementation": IMPLEMENTATION,
+              'compaction_policy': dict(compaction) if compaction is not None else None,
               "torch_version": torch.__version__, "workload": {
         "device": str(device), "dtype": settings["dtype"], "input_shapes": [list(value.shape) for value in args],
-        'input_sha256': hashlib.sha256(args[0].detach().contiguous().view(torch.uint8).cpu().numpy().tobytes()).hexdigest(),
+        'input_sha256': hashlib.sha256(args[0].detach().contiguous().cpu().numpy().tobytes()).hexdigest(),
         'device_name': torch.cuda.get_device_name(device) if device.type == 'cuda' else 'cpu',
         'matmul_precision': 'ieee',
         "use_cache": kwargs.get("use_cache", False), "batch_size": len(args[0])}}
@@ -194,14 +195,17 @@ def measure_model(model, args, kwargs, device, compaction, settings):
                 source.to(device=device, dtype=dtype)
                 reference = logits(source(*args, **kwargs)).detach().cpu()
                 source.cpu()
-                attempts = [dict(compaction)]
-                if compaction.get('structural', True):
-                    attempts.append({**compaction, 'structural': False})
+                attempts = []
+                if compaction is not None:
+                    attempts.append(dict(compaction))
+                    if compaction.get('structural', True):
+                        attempts.append({**compaction, 'structural': False})
                 attempts.append(None)
                 result['representation_attempts'] = []
                 for policy in attempts:
                     compiled = None
-                    attempt = ({'backend': 'dense', 'structural': False, 'uncompacted': True} if policy is None else dict(policy))
+                    attempt = ({'backend': 'dense' if compaction is not None else 'native',
+                                'structural': False, 'uncompacted': True} if policy is None else dict(policy))
                     result['representation_attempts'].append(attempt)
                     stage = 'copy'
                     try:

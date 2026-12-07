@@ -135,6 +135,8 @@ Forge stores runs under `outputs/xps/<experiment>/<run>/`, with saved configurat
 
 At evaluated steps, loss is measured on the pruning model. A separate copy uses the same canonicalization engine, then is physically compacted, checked for output equivalence and profiled. Pruning and compaction share model-structure discovery. Later pruning continues from the bare state. Dense/CSR storage and sharing dictionaries are available; physical removal also eliminates supported unused dimensions and attention computations. This is not a universal optimal deployment compiler, and generic rank-factor storage is not implemented.
 
+This compaction applies only to our method. Baseline resource measurements preserve the authors' native representation, including any physical shrinking their method performs. We apply no additional canonicalization or dense/sparse conversion to baselines or their untouched references. Older compacted baseline measurements are excluded from resource plots until their saved checkpoints are remeasured.
+
 There are three charts per model/evaluation setting:
 
 | File | X axis |
@@ -143,7 +145,7 @@ There are three charts per model/evaluation setting:
 | `memory.png` | Peak inference tensor memory saved against the untouched model (%) |
 | `operations.png` | Matrix operations saved against the untouched model (%) |
 
-All show held-out loss increase on Y, with a dotted +5% line. Resource savings are `100 × (1 − compacted / untouched)`: 0% is the original model, positive values are savings, and negative values mean overhead. Additional baseline projections and duplicated weights count toward memory. Operations measure matrix FLOPs, **not wall-clock latency**; peak memory is measured inference tensor memory, not process RSS or total GPU occupancy. Failed measurements remain recorded and are omitted from resource curves.
+All show held-out loss increase on Y, with a dotted +5% line. Resource savings are `100 × (1 − evaluated / untouched)`, using our compacted representation or the baseline's native representation: 0% is the original model, positive values are savings, and negative values mean overhead. Additional baseline projections and duplicated weights count toward memory. Operations measure matrix FLOPs, **not wall-clock latency**; peak memory is measured inference tensor memory, not process RSS or total GPU occupancy. Failed measurements remain recorded and are omitted from resource curves.
 
 Output equivalence is checked before profiling, with TF32 disabled consistently across runtimes. If an FP32 comparison fails, the same realized weights are rechecked in FP64 at stricter tolerances (`rtol=1e-7`, `atol=1e-9`) to distinguish roundoff from an incorrect rewrite. Both comparisons are recorded; profiling still uses the requested dtype. Failed representations fall back to fixed-shape sparse storage, then an uncompacted dense copy. Resource plots show fallback points as hollow diamonds and break the curve at them. CSR kernels write into the final output layout when the runtime supports it, avoiding a second full vocabulary-logit tensor.
 

@@ -14,6 +14,8 @@ The weight-only path uses `score_weights` and `rank_weights` in the same phase m
 
 At evaluation, loss uses the pruning model. `profiling.measure_model` makes a separate copy, canonicalizes it, physically compacts it, verifies its outputs and measures resources. The next pruning step continues from the original pruning state. Bare checkpoints also contain that state, never the compacted copy.
 
+Baseline profiling passes no compaction policy: it measures the authors' native representation without project cleanup, shrinking or sparse conversion. Saved native checkpoints can be remeasured without repeating pruning.
+
 ```text
 pruning/
 ├── runner.py               setup and step/substep coordination

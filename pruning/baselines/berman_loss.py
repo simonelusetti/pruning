@@ -32,7 +32,7 @@ def evaluate_metrics(model, dataloader, names=None, device="cpu"):
         loader = torch.utils.data.DataLoader(data, batch_size=settings["profiling"]["batch_size"],
                                             generator=torch.Generator().manual_seed(0))
         x, _ = next(iter(loader))
-        profiles.append(measure_model(model, (x,), {}, device, settings["compaction"], settings["profiling"]))
+        profiles.append(measure_model(model, (x,), {}, device, None, settings["profiling"]))
     return evaluate(model, dataloader, names, device)
 
 

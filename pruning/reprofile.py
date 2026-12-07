@@ -112,7 +112,8 @@ def main():
         job = {'run': str(path), 'points': points, 'native': native, 'model': cfg.benchmark.model,
                'threads': cfg.runtime.get('threads', 8),
                'input_shape': [cfg.profiling.batch_size, cfg.sampling.heldout_context],
-               **{name: OmegaConf.to_container(cfg[name], resolve=True) for name in ('compaction', 'profiling')}}
+               'compaction': None if native else OmegaConf.to_container(cfg.compaction, resolve=True),
+               'profiling': OmegaConf.to_container(cfg.profiling, resolve=True)}
         groups.setdefault(program, []).append((cfg, job))
     cache = OUTPUTS / 'cache' / 'profiling'
     cache.mkdir(exist_ok=True)
