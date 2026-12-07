@@ -39,8 +39,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 10.314080508425832,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/fb156fe8/6b1a9220"
     },
     {
@@ -82,8 +81,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 60.80002200324088,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/d96b9a55/beb6944a"
     },
     {
@@ -127,8 +125,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 18.091608099639416,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/9b07df8d/8abb47e3"
     },
     {
@@ -172,8 +169,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 130.44508028496057,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/04d9f981/d2d980dc"
     },
     {
@@ -215,8 +211,7 @@
       ],
       "cpu": false,
       "minimum": 12288,
-      "status": "done",
-      "seconds": 745.1470630187541,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e0889ff0/f508381b"
     },
     {
@@ -258,7 +253,8 @@
       ],
       "cpu": false,
       "minimum": 12288,
-      "status": "running"
+      "status": "reused",
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/66b01eab/977427b7"
     },
     {
       "name": "opt/both-1/90%",
@@ -301,7 +297,10 @@
       ],
       "cpu": false,
       "minimum": 12288,
-      "status": "pending"
+      "status": "failed",
+      "error": "[(['benchmark=opt', 'branch=pruning', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'branch.candidates=both', 'branch.substeps=1', 'branch.substep_curvature=false', 'branch.scope=global', 'branch.module_curvature=false', 'branch.embedding_head=true', 'sampling.refresh=fixed', 'branch.estimation.dtype=float32', 'branch.moduel_damage=constraint', 'branch.constraint_patterns=attention', 'schedule=multi_step', 'schedule.target=0.9', 'runtime.device=cuda:0', 'schedule.step_size=0.1'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-kf10xtd8/config.yaml', '/tmp/forge-grid-kf10xtd8/runs', '', 'train']))]",
+      "seconds": 65.60445172805339,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/5a3366b8/484442bd"
     },
     {
       "name": "opt/both-8/90%",
@@ -344,7 +343,10 @@
       ],
       "cpu": false,
       "minimum": 12288,
-      "status": "pending"
+      "status": "failed",
+      "error": "[(['benchmark=opt', 'branch=pruning', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'branch.candidates=both', 'branch.substeps=8', 'branch.substep_curvature=true', 'branch.scope=global', 'branch.module_curvature=false', 'branch.embedding_head=true', 'sampling.refresh=fixed', 'branch.estimation.dtype=float32', 'branch.moduel_damage=constraint', 'branch.constraint_patterns=attention', 'schedule=multi_step', 'schedule.target=0.9', 'runtime.device=cuda:0', 'schedule.step_size=0.1'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-hkqazbc9/config.yaml', '/tmp/forge-grid-hkqazbc9/runs', '', 'train']))]",
+      "seconds": 318.5127932652831,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/98302bec/5a80448e"
     },
     {
       "name": "opt/SparseGPT/0%",
@@ -618,7 +620,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 165.6180666917935,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e8577bc4/872833f1"
     },
     {
       "name": "opt_paper_slicegpt/SliceGPT/10%",
@@ -667,7 +671,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 164.38708056043833,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/f3b458ec/0dc8973c"
     },
     {
       "name": "opt_paper_slicegpt/SliceGPT/30%",
@@ -691,7 +697,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 163.46770819369704,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/a917e3a5/88dac6b4"
     },
     {
       "name": "opt_paper_slicegpt/SliceGPT/40%",
@@ -715,7 +723,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 163.77718437183648,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e83c8c6f/e4dfd4ad"
     },
     {
       "name": "opt_paper_slicegpt/SliceGPT/50%",
@@ -739,7 +749,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 164.3416697299108,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/806dc3c9/08d6e69c"
     },
     {
       "name": "opt_paper_slicegpt/SliceGPT/60%",
@@ -763,7 +775,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 164.81349499430507,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/6de87eeb/b0d9092d"
     },
     {
       "name": "opt_paper_slicegpt/SliceGPT/70%",
@@ -787,7 +801,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 163.7394685028121,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/d584f72c/60a9efb0"
     },
     {
       "name": "opt_paper_slicegpt/SliceGPT/80%",
@@ -811,7 +827,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 162.44622326269746,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e40fb55d/d85d3373"
     },
     {
       "name": "opt_paper_slicegpt/SliceGPT/90%",
@@ -835,7 +853,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 148.3948052180931,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/26ce04fd/9a567e19"
     },
     {
       "name": "opt_wanda/Wanda/0%",
@@ -859,7 +879,10 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "failed",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-n4j53iga/config.yaml', '/tmp/forge-grid-n4j53iga/runs', '', 'train']))]",
+      "seconds": 13.58841486275196,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/4681a892/1a455344"
     },
     {
       "name": "opt_wanda/Wanda/10%",
@@ -908,7 +931,10 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "failed",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.2', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-cfei59b_/config.yaml', '/tmp/forge-grid-cfei59b_/runs', '', 'train']))]",
+      "seconds": 13.772952766157687,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/a4c69591/ba0e4f0b"
     },
     {
       "name": "opt_wanda/Wanda/30%",
@@ -932,7 +958,10 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "failed",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.3', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-1cbdo21h/config.yaml', '/tmp/forge-grid-1cbdo21h/runs', '', 'train']))]",
+      "seconds": 13.583577569574118,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/066bd6f7/eec2ff83"
     },
     {
       "name": "opt_wanda/Wanda/40%",
@@ -956,7 +985,10 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "failed",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.4', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-dtzxosai/config.yaml', '/tmp/forge-grid-dtzxosai/runs', '', 'train']))]",
+      "seconds": 13.612020173110068,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/d9110ca0/d84ec5bc"
     },
     {
       "name": "opt_wanda/Wanda/50%",
@@ -980,7 +1012,10 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "failed",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.5', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-525thb1c/config.yaml', '/tmp/forge-grid-525thb1c/runs', '', 'train']))]",
+      "seconds": 13.315353715792298,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/fc427b78/812e5ba7"
     },
     {
       "name": "opt_wanda/Wanda/60%",
@@ -1004,7 +1039,10 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "failed",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.6', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-ewe8t52n/config.yaml', '/tmp/forge-grid-ewe8t52n/runs', '', 'train']))]",
+      "seconds": 13.630471581593156,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/6c92d228/503ffbd3"
     },
     {
       "name": "opt_wanda/Wanda/70%",
@@ -1028,7 +1066,10 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "failed",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.7', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-3tnrnk7e/config.yaml', '/tmp/forge-grid-3tnrnk7e/runs', '', 'train']))]",
+      "seconds": 13.438642551191151,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/be67effb/cd0ed43e"
     },
     {
       "name": "opt_wanda/Wanda/80%",
@@ -1052,7 +1093,10 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "failed",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.8', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-otcippnm/config.yaml', '/tmp/forge-grid-otcippnm/runs', '', 'train']))]",
+      "seconds": 14.063307996839285,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e12ea408/9e2b4456"
     },
     {
       "name": "opt_wanda/Wanda/90%",
@@ -1076,7 +1120,10 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "failed",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.9', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-s94bh7tx/config.yaml', '/tmp/forge-grid-s94bh7tx/runs', '', 'train']))]",
+      "seconds": 13.499885546043515,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/886ee768/2a27302f"
     },
     {
       "name": "opt_osscar125m/OSSCAR/0%",
@@ -1100,7 +1147,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 161.33681831136346,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/ffcb5cc9/abccb030"
     },
     {
       "name": "opt_osscar125m/OSSCAR/10%",
@@ -1149,7 +1198,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 161.39873469993472,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/13f79b70/5d295797"
     },
     {
       "name": "opt_osscar125m/OSSCAR/30%",
@@ -1173,7 +1224,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 160.87140676286072,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/0d338112/19ce70f4"
     },
     {
       "name": "opt_osscar125m/OSSCAR/40%",
@@ -1197,7 +1250,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 161.46442863997072,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/0dac112c/f362e01c"
     },
     {
       "name": "opt_osscar125m/OSSCAR/50%",
@@ -1221,7 +1276,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 161.06936835777014,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/3e44bad4/18d8f5c1"
     },
     {
       "name": "opt_osscar125m/OSSCAR/60%",
@@ -1245,7 +1302,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 162.81043655239046,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/4ec6ae78/7082032f"
     },
     {
       "name": "opt_osscar125m/OSSCAR/70%",
@@ -1269,7 +1328,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 164.77516091801226,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/35c24162/3eb2484a"
     },
     {
       "name": "opt_osscar125m/OSSCAR/80%",
@@ -1293,7 +1354,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 165.10172213427722,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/1a61fe46/ce91bc80"
     },
     {
       "name": "opt_osscar125m/OSSCAR/90%",
@@ -1317,7 +1380,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 169.42953327298164,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/1f64f978/9fe6ebad"
     },
     {
       "name": "opt/LLM Surgeon/0%",
@@ -1341,7 +1406,10 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "failed",
+      "error": "[(['benchmark=opt', 'branch=native_surgeon', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-vbb0ss4j/config.yaml', '/tmp/forge-grid-vbb0ss4j/runs', '', 'train']))]",
+      "seconds": 113.18869022466242,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/a40a32f1/66f2aa37"
     },
     {
       "name": "opt/LLM Surgeon/10%",
@@ -1390,7 +1458,7 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "running"
     },
     {
       "name": "opt/LLM Surgeon/30%",
@@ -1609,8 +1677,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 12.577149659395218,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/1ac73e95/e2c82af8"
     },
     {
@@ -1636,8 +1703,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 12.229440100491047,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/478fb176/23ab6863"
     },
     {
@@ -1663,8 +1729,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 12.329454538412392,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/c78ba166/5713497f"
     },
     {
@@ -1690,8 +1755,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 12.210819407366216,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/384172bf/c749505e"
     },
     {
@@ -1717,8 +1781,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 12.503319113515317,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/16608466/7002eef3"
     },
     {
@@ -1744,8 +1807,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 12.48998524993658,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e3dfc739/57ac8d6f"
     },
     {
@@ -1771,8 +1833,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 12.591881392523646,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/569e2e70/0b8b93d5"
     },
     {
@@ -1798,8 +1859,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 12.44400161318481,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/9dc957ea/f2ae220c"
     },
     {
@@ -2083,8 +2143,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 67.49480499047786,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/0576f33f/ab1b9549"
     },
     {
@@ -2109,8 +2168,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 66.93782583251595,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/fa0f0497/d801d62c"
     },
     {
@@ -2135,8 +2193,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 66.33158694393933,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/2a4e50e0/83441103"
     },
     {
@@ -2161,8 +2218,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 64.37904529366642,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e5726174/a8136cac"
     },
     {
@@ -2187,8 +2243,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 62.50361593347043,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/15ab18d4/a3862559"
     },
     {
@@ -2213,8 +2268,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 60.52164895273745,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/74f02429/7451b75e"
     },
     {
@@ -2239,8 +2293,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 59.600626022554934,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/032d7007/08422aea"
     },
     {
@@ -2265,9 +2318,251 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 58.48088424745947,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/6d3cd1d6/6d8c144a"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/10%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.first_order_term=false",
+        "schedule=single_step",
+        "schedule.target=0.1",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.1,
+      "targets": [
+        0.1
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 68.01683266740292,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/a5fcb26b/05f88486"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/20%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.first_order_term=false",
+        "schedule=single_step",
+        "schedule.target=0.2",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.2,
+      "targets": [
+        0.2
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 68.46576203219593,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/ab22b356/0276f0d9"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/30%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.first_order_term=false",
+        "schedule=single_step",
+        "schedule.target=0.3",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.3,
+      "targets": [
+        0.3
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 67.40344152506441,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/583993e4/52e718d1"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/40%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.first_order_term=false",
+        "schedule=single_step",
+        "schedule.target=0.4",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.4,
+      "targets": [
+        0.4
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 68.16867432650179,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/91507681/8f20312b"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/50%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.first_order_term=false",
+        "schedule=single_step",
+        "schedule.target=0.5",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.5,
+      "targets": [
+        0.5
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 66.54765987303108,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/38c7b711/2ac7de12"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/60%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.first_order_term=false",
+        "schedule=single_step",
+        "schedule.target=0.6",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.6,
+      "targets": [
+        0.6
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 63.674276686273515,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/a8432b77/460920c5"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/70%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.first_order_term=false",
+        "schedule=single_step",
+        "schedule.target=0.7",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.7,
+      "targets": [
+        0.7
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 62.04861497413367,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/65cba35c/e31abd0a"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/80%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.first_order_term=false",
+        "schedule=single_step",
+        "schedule.target=0.8",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.8,
+      "targets": [
+        0.8
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 59.44332000333816,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/2f5f9eda/6f2c83cf"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/90%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "args": [
+        "benchmark=berman",
+        "branch=native_chita_berman",
+        "protocol.save_model=true",
+        "profiling.enabled=true",
+        "validation=false",
+        "forge.on_finish=[]",
+        "branch.options.first_order_term=false",
+        "schedule=single_step",
+        "schedule.target=0.9",
+        "runtime.device=cpu",
+        "protocol=paper"
+      ],
+      "target": 0.9,
+      "targets": [
+        0.9
+      ],
+      "cpu": true,
+      "minimum": 0,
+      "status": "done",
+      "seconds": 59.489927995949984,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/450c147b/54672f9f"
     },
     {
       "name": "berman/CBS-S/10%",
@@ -2316,8 +2611,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 10.066159485839307,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/c76e0577/6df0a705"
     },
     {
@@ -2342,8 +2636,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 11.608790528960526,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/2dd321ad/e5575d93"
     },
     {
@@ -2368,8 +2661,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 12.791015860624611,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/66157339/89851684"
     },
     {
@@ -2394,8 +2686,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 13.718919326551259,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/4d5be5ac/bd7c11c5"
     },
     {
@@ -2420,8 +2711,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 14.16541173774749,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/18231f18/1932df34"
     },
     {
@@ -2446,8 +2736,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 14.139724218286574,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/db0c6bb6/99757621"
     },
     {
@@ -2472,8 +2761,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 15.375368035398424,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/49974fe7/fbf302c3"
     },
     {
@@ -2498,8 +2786,7 @@
       ],
       "cpu": true,
       "minimum": 0,
-      "status": "done",
-      "seconds": 18.949531923048198,
+      "status": "reused",
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/b3d91c69/65e2c161"
     }
   ],
@@ -2809,14 +3096,386 @@
       "status": "done",
       "seconds": 745.1470630187541,
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e0889ff0/f508381b"
+    },
+    {
+      "name": "opt/weights-8/90%",
+      "curve": "weights-8",
+      "setting": "opt125m",
+      "target": 0.9,
+      "status": "done",
+      "seconds": 7374.248918940313,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/66b01eab/977427b7"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/10%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "target": 0.1,
+      "status": "done",
+      "seconds": 68.01683266740292,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/a5fcb26b/05f88486"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/20%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "target": 0.2,
+      "status": "done",
+      "seconds": 68.46576203219593,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/ab22b356/0276f0d9"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/30%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "target": 0.3,
+      "status": "done",
+      "seconds": 67.40344152506441,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/583993e4/52e718d1"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/40%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "target": 0.4,
+      "status": "done",
+      "seconds": 68.16867432650179,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/91507681/8f20312b"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/50%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "target": 0.5,
+      "status": "done",
+      "seconds": 66.54765987303108,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/38c7b711/2ac7de12"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/60%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "target": 0.6,
+      "status": "done",
+      "seconds": 63.674276686273515,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/a8432b77/460920c5"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/70%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "target": 0.7,
+      "status": "done",
+      "seconds": 62.04861497413367,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/65cba35c/e31abd0a"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/80%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "target": 0.8,
+      "status": "done",
+      "seconds": 59.44332000333816,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/2f5f9eda/6f2c83cf"
+    },
+    {
+      "name": "berman/CHITA (first-order off)/90%",
+      "curve": "CHITA (first-order off)",
+      "setting": "mnist",
+      "target": 0.9,
+      "status": "done",
+      "seconds": 59.489927995949984,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/450c147b/54672f9f"
+    },
+    {
+      "name": "opt/both-1/90%",
+      "curve": "both-1",
+      "setting": "opt125m",
+      "target": 0.9,
+      "status": "failed",
+      "seconds": 65.60445172805339,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/5a3366b8/484442bd",
+      "error": "[(['benchmark=opt', 'branch=pruning', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'branch.candidates=both', 'branch.substeps=1', 'branch.substep_curvature=false', 'branch.scope=global', 'branch.module_curvature=false', 'branch.embedding_head=true', 'sampling.refresh=fixed', 'branch.estimation.dtype=float32', 'branch.moduel_damage=constraint', 'branch.constraint_patterns=attention', 'schedule=multi_step', 'schedule.target=0.9', 'runtime.device=cuda:0', 'schedule.step_size=0.1'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-kf10xtd8/config.yaml', '/tmp/forge-grid-kf10xtd8/runs', '', 'train']))]"
+    },
+    {
+      "name": "opt/both-8/90%",
+      "curve": "both-8",
+      "setting": "opt125m",
+      "target": 0.9,
+      "status": "failed",
+      "seconds": 318.5127932652831,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/98302bec/5a80448e",
+      "error": "[(['benchmark=opt', 'branch=pruning', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'branch.candidates=both', 'branch.substeps=8', 'branch.substep_curvature=true', 'branch.scope=global', 'branch.module_curvature=false', 'branch.embedding_head=true', 'sampling.refresh=fixed', 'branch.estimation.dtype=float32', 'branch.moduel_damage=constraint', 'branch.constraint_patterns=attention', 'schedule=multi_step', 'schedule.target=0.9', 'runtime.device=cuda:0', 'schedule.step_size=0.1'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-hkqazbc9/config.yaml', '/tmp/forge-grid-hkqazbc9/runs', '', 'train']))]"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/0%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "target": 0.0,
+      "status": "done",
+      "seconds": 165.6180666917935,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e8577bc4/872833f1"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/20%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "target": 0.2,
+      "status": "done",
+      "seconds": 164.38708056043833,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/f3b458ec/0dc8973c"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/30%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "target": 0.3,
+      "status": "done",
+      "seconds": 163.46770819369704,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/a917e3a5/88dac6b4"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/40%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "target": 0.4,
+      "status": "done",
+      "seconds": 163.77718437183648,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e83c8c6f/e4dfd4ad"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/50%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "target": 0.5,
+      "status": "done",
+      "seconds": 164.3416697299108,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/806dc3c9/08d6e69c"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/60%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "target": 0.6,
+      "status": "done",
+      "seconds": 164.81349499430507,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/6de87eeb/b0d9092d"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/70%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "target": 0.7,
+      "status": "done",
+      "seconds": 163.7394685028121,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/d584f72c/60a9efb0"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/80%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "target": 0.8,
+      "status": "done",
+      "seconds": 162.44622326269746,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e40fb55d/d85d3373"
+    },
+    {
+      "name": "opt_paper_slicegpt/SliceGPT/90%",
+      "curve": "SliceGPT",
+      "setting": "opt125m",
+      "target": 0.9,
+      "status": "done",
+      "seconds": 148.3948052180931,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/26ce04fd/9a567e19"
+    },
+    {
+      "name": "opt_wanda/Wanda/0%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "target": 0.0,
+      "status": "failed",
+      "seconds": 13.58841486275196,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/4681a892/1a455344",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-n4j53iga/config.yaml', '/tmp/forge-grid-n4j53iga/runs', '', 'train']))]"
+    },
+    {
+      "name": "opt_wanda/Wanda/20%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "target": 0.2,
+      "status": "failed",
+      "seconds": 13.772952766157687,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/a4c69591/ba0e4f0b",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.2', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-cfei59b_/config.yaml', '/tmp/forge-grid-cfei59b_/runs', '', 'train']))]"
+    },
+    {
+      "name": "opt_wanda/Wanda/30%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "target": 0.3,
+      "status": "failed",
+      "seconds": 13.583577569574118,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/066bd6f7/eec2ff83",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.3', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-1cbdo21h/config.yaml', '/tmp/forge-grid-1cbdo21h/runs', '', 'train']))]"
+    },
+    {
+      "name": "opt_wanda/Wanda/40%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "target": 0.4,
+      "status": "failed",
+      "seconds": 13.612020173110068,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/d9110ca0/d84ec5bc",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.4', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-dtzxosai/config.yaml', '/tmp/forge-grid-dtzxosai/runs', '', 'train']))]"
+    },
+    {
+      "name": "opt_wanda/Wanda/50%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "target": 0.5,
+      "status": "failed",
+      "seconds": 13.315353715792298,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/fc427b78/812e5ba7",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.5', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-525thb1c/config.yaml', '/tmp/forge-grid-525thb1c/runs', '', 'train']))]"
+    },
+    {
+      "name": "opt_wanda/Wanda/60%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "target": 0.6,
+      "status": "failed",
+      "seconds": 13.630471581593156,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/6c92d228/503ffbd3",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.6', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-ewe8t52n/config.yaml', '/tmp/forge-grid-ewe8t52n/runs', '', 'train']))]"
+    },
+    {
+      "name": "opt_wanda/Wanda/70%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "target": 0.7,
+      "status": "failed",
+      "seconds": 13.438642551191151,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/be67effb/cd0ed43e",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.7', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-3tnrnk7e/config.yaml', '/tmp/forge-grid-3tnrnk7e/runs', '', 'train']))]"
+    },
+    {
+      "name": "opt_wanda/Wanda/80%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "target": 0.8,
+      "status": "failed",
+      "seconds": 14.063307996839285,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/e12ea408/9e2b4456",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.8', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-otcippnm/config.yaml', '/tmp/forge-grid-otcippnm/runs', '', 'train']))]"
+    },
+    {
+      "name": "opt_wanda/Wanda/90%",
+      "curve": "Wanda",
+      "setting": "opt125m",
+      "target": 0.9,
+      "status": "failed",
+      "seconds": 13.499885546043515,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/886ee768/2a27302f",
+      "error": "[(['benchmark=opt_wanda', 'branch=native_wanda', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0.9', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-s94bh7tx/config.yaml', '/tmp/forge-grid-s94bh7tx/runs', '', 'train']))]"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/0%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "target": 0.0,
+      "status": "done",
+      "seconds": 161.33681831136346,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/ffcb5cc9/abccb030"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/20%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "target": 0.2,
+      "status": "done",
+      "seconds": 161.39873469993472,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/13f79b70/5d295797"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/30%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "target": 0.3,
+      "status": "done",
+      "seconds": 160.87140676286072,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/0d338112/19ce70f4"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/40%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "target": 0.4,
+      "status": "done",
+      "seconds": 161.46442863997072,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/0dac112c/f362e01c"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/50%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "target": 0.5,
+      "status": "done",
+      "seconds": 161.06936835777014,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/3e44bad4/18d8f5c1"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/60%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "target": 0.6,
+      "status": "done",
+      "seconds": 162.81043655239046,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/4ec6ae78/7082032f"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/70%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "target": 0.7,
+      "status": "done",
+      "seconds": 164.77516091801226,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/35c24162/3eb2484a"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/80%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "target": 0.8,
+      "status": "done",
+      "seconds": 165.10172213427722,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/1a61fe46/ce91bc80"
+    },
+    {
+      "name": "opt_osscar125m/OSSCAR/90%",
+      "curve": "OSSCAR",
+      "setting": "opt125m",
+      "target": 0.9,
+      "status": "done",
+      "seconds": 169.42953327298164,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/1f64f978/9fe6ebad"
+    },
+    {
+      "name": "opt/LLM Surgeon/0%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "target": 0.0,
+      "status": "failed",
+      "seconds": 113.18869022466242,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/a40a32f1/66f2aa37",
+      "error": "[(['benchmark=opt', 'branch=native_surgeon', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-vbb0ss4j/config.yaml', '/tmp/forge-grid-vbb0ss4j/runs', '', 'train']))]"
     }
   ],
   "eta": {
-    "estimated_remaining_seconds": 89084.526560002,
+    "estimated_remaining_seconds": 42579.04835945368,
     "unmeasured_curves": [],
     "basis": "Native integration timings; historical internal multi-step timings; serial execution. GPU waits excluded."
   },
-  "updated_at": "2026-12-07T13:38:56+00:00",
+  "updated_at": "2026-12-07T16:59:55+00:00",
   "profile_failures": [
     "sparsegpt",
     "wanda"

@@ -167,7 +167,10 @@ def load_runs(store: Path, setting: str, *, include_running=False):
             if not result.get('curve'):
                 continue
             if branch.name == 'native':
-                name = f"native_{branch.options.program} · {'validation-selected' if tuning else 'paper'}"
+                program = branch.options.program
+                if program == 'chita' and not branch.options.first_order_term:
+                    program = 'chita_no_first_order'
+                name = f"native_{program} · {'validation-selected' if tuning else 'paper'}"
             else:
                 from pruning.runner import label
                 name = label(branch, language=cfg.benchmark.family in {'opt', 'llama'})
@@ -317,6 +320,8 @@ def paper_runs(store, setting):
             name=f'{cfg.branch.candidates} · {cfg.branch.substeps} substeps'
         else:
             program='magnitude' if job['curve']=='Magnitude' else cfg.branch.options.program
+            if program=='chita' and not cfg.branch.options.first_order_term:
+                program='chita_no_first_order'
             name=f'native_{program}'
         if name not in curves:
             curves[name]=[SimpleNamespace(experiment=SimpleNamespace(config=cfg)),{'curve':[],'paper_status':[],'paper_expected_targets':[],'paper_label':job['curve']}]

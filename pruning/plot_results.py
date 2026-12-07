@@ -23,15 +23,21 @@ from pruning.results import legend_settings
 
 
 FAMILIES = ("weights", "both", "structure", "sparsegpt", "wanda", "flap", "berman",
-            "slicegpt", "llm_pruner", "osscar", "chita", "magnitude", "cbs", "surgeon")
+            "slicegpt", "llm_pruner", "osscar", "chita", "chita_no_first_order", "magnitude", "cbs", "surgeon")
 VARIANTS = {"cold": ["#0072b2", "#6656b7", "#009aa6", "#47a5db", "#293f75", "#7a8cda", "#006b65", "#5b7790"],
             "warm": ["#d55e00", "#b22222", "#c58d00", "#ee8646", "#86502d", "#de5a42", "#a65b00", "#bc704a"],
             "neutral": ["#111111", "#737373", "#454545", "#999999"]}
 OURS = ("weights", "both", "structure")
+BASELINE_COLORS = {"sparsegpt": "#009e73", "wanda": "#e7298a", "flap": "#56b4e9",
+                   "berman": "#111111", "slicegpt": "#ccbb44", "llm_pruner": "#999999",
+                   "osscar": "#8c564b", "chita": "#e7298a", "magnitude": "#ccbb44",
+                   "cbs": "#009e73", "surgeon": "#17becf", "chita_no_first_order": "#8c564b"}
 
 
 def family(name):
     head = name.split(" · ")[0].removeprefix("native_")
+    if head in FAMILIES:
+        return head
     return next((key for key in FAMILIES if head == key or head.startswith(key + "_")), head)
 
 
@@ -53,7 +59,7 @@ def ordered(names):
 
 
 def styles(names):
-    """Weights stay cold, structural candidates warm, and baselines neutral across all plots."""
+    """Weights stay cold, structures warm; baseline families have fixed, distinct colors within each setting."""
     groups, colors = {}, {}
     for name in ordered(names):
         branch = family(name)
@@ -65,6 +71,7 @@ def styles(names):
             cmap = matplotlib.colors.LinearSegmentedColormap.from_list(group, palette)
             palette = [matplotlib.colors.to_hex(cmap(index / (len(members) - 1))) for index in range(len(members))]
         colors.update(zip(members, palette))
+    colors.update({name: BASELINE_COLORS[family(name)] for name in names if family(name) in BASELINE_COLORS})
     return colors
 
 
@@ -229,7 +236,8 @@ def add_legend(figure, runs, handles, *, paper=False):
     if paper:
         names={'weights':'Individual weights','both':'Mixed candidates','sparsegpt':'SparseGPT',
                'slicegpt':'SliceGPT','wanda':'Wanda','osscar':'OSSCAR','surgeon':'LLM Surgeon',
-               'magnitude':'Magnitude','berman':'Berman Fisher','chita':'CHITA++','cbs':'CBS-S'}
+               'magnitude':'Magnitude','berman':'Berman Fisher','chita':'CHITA++',
+               'chita_no_first_order':'CHITA++ (first-order off)','cbs':'CBS-S'}
         entries=[]
         for name in ordered(handles):
             run,result=runs[name]

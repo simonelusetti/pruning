@@ -191,6 +191,7 @@ def paper_jobs():
         ('Magnitude','berman','native_berman',True,('branch.options.scheme=magnitude',),False),
         ('Berman Fisher','berman','native_berman',True,('branch.options.scheme=f_dist_iterative',),False),
         ('CHITA','berman','native_chita_berman',True,(),False),
+        ('CHITA (first-order off)','berman','native_chita_berman',True,('branch.options.first_order_term=false',),False),
         ('CBS-S','berman','native_cbs',True,(),False)):
         add(curve,benchmark,branch,([0.] if reference else [])+[x/10 for x in range(1,10)],cpu,extra)
     return jobs
@@ -367,12 +368,13 @@ def paper_queue(mode, *, stop_file, verify=False):
         save()
     pending = [j for j in manifest['jobs'] if j['status'] == 'pending' and
                (mode == 'all' or j['cpu'] == (mode == 'cpu'))]
-    new_curves = {'SliceGPT', 'Wanda', 'OSSCAR', 'LLM Surgeon', 'Magnitude', 'CHITA', 'CBS-S'}
+    new_curves = {'SliceGPT', 'Wanda', 'OSSCAR', 'LLM Surgeon', 'Magnitude', 'CHITA', 'CHITA (first-order off)', 'CBS-S'}
     # A new integration's 10% point is its gate; no other target is admitted if that check fails.
     checked = {j['curve'] for j in manifest['jobs'] if j['status'] == 'reused' and j['target'] == .1}
-    pending.sort(key=lambda j: (j['curve'] in new_curves and j['curve'] not in checked and j['target'] != .1,
-                                not (j['curve'] in new_curves and j['curve'] not in checked and j['target'] == .1),
-                                not j['cpu']))
+    def priority(job):
+        unverified = job['curve'] in new_curves and job['curve'] not in checked
+        return unverified and job['target'] != .1, not (unverified and job['target'] == .1), not job['cpu']
+    pending.sort(key=priority)
     if verify:
         pending = [j for j in pending if j['target'] == .1 and j['curve'] in new_curves]
     stamp(f"PAPER: {len(pending)} queued runs; {sum(j['status'] == 'reused' for j in manifest['jobs'])} reused")
@@ -421,6 +423,7 @@ def paper_queue(mode, *, stop_file, verify=False):
                 stamp(f"ETA revised for {job['curve']}: {job['seconds'] / 60:.1f} minutes/run (was {old / 60:.1f})")
             if job['target'] == .1:
                 checked.add(job['curve'])
+                pending.sort(key=priority)
         stamp(f"END {job['name']}: {job['status']}; seconds={job['seconds']:.1f}")
         save()
         stamp(f"ETA: {manifest['eta']['estimated_remaining_seconds'] / 3600:.1f} hours measured/estimated, plus unmeasured {manifest['eta']['unmeasured_curves']}")
