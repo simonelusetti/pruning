@@ -1,0 +1,8 @@
+defaults:
+- default
+- override /sampling@_global_.sampling: shared
+- _self_
+mode: shared
+validation: false
+seed: 0
+save_model: true

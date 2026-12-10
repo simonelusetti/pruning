@@ -273,8 +273,15 @@ def add_legend(figure, runs, handles, *, paper=False):
 
 def paper_figures(store):
     from pruning.results import paper_runs
-    for setting,title in (('opt125m','OPT-125M · WikiText-2 test · context 2048'),('mnist','SimpleNN · MNIST')):
-        runs=paper_runs(store,setting)
+    sources = [('opt125m', 'OPT-125M · WikiText-2 test · context 2048', store/'plots/paper/queue.json'),
+               ('mnist', 'SimpleNN · MNIST', store/'plots/paper/queue.json')]
+    sources += [(path.name.removesuffix('.queue.json'),
+                 json.loads(path.read_text()).get('title', path.name.removesuffix('.queue.json')), path)
+                for path in (store/'plots/paper').glob('*.queue.json')]
+    for setting,title,manifest in sources:
+        if not manifest.is_file():
+            continue
+        runs=paper_runs(store,setting,manifest)
         figure,axes=plt.subplots(1,2,figsize=(11,5),sharey=True)
         limits=[]
         for axis,metric in zip(axes,('removed','memory')):

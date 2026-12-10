@@ -1,0 +1,12 @@
+defaults:
+- default
+- _self_
+dataset: c4
+seed: 0
+calibration_sequences: 128
+context: 2048
+b_sequences: 128
+b_context: 2048
+selection_context: 2048
+heldout_context: 2048
+evaluation_batch_size: 1

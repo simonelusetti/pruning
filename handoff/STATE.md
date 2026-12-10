@@ -2,6 +2,17 @@
 
 Snapshot: **4 December 2026, 13:57 CET**. This file is dated context, not a live job monitor. Recheck the processes and saved artifacts before making an operational decision.
 
+## 10 December addition: final large paper figure
+
+The final large setting is **Llama-2-7B (`meta-llama/Llama-2-7b-hf`)**; OPT-125M remains the beta stand-in. The Llama figure should contain:
+
+- **Baselines:** SparseGPT, Wanda, SliceGPT, FLAP and LLM Surgeon.
+- **Our four curves, as for OPT:** individual weights (`weights`) or mixed weights/structures (`both`, joint constraint pricing), each with 1 or 8 substeps. Global allocation, multi-step 10% increments through 90%, validation off and sharing off.
+- **Shared protocol:** identical C4 128×2048 calibration tokens, seed 0; project next-token NLL on complete 2048-token WikiText-2 test windows; one original-model parameter denominator, with baseline counts from saved checkpoints.
+- **Two panels sharing loss-increase Y:** full-model parameters removed (%) and peak inference tensor memory saved (%). Apply project compaction only to our method; baselines retain their native representation.
+
+Native presets/code remain available. LLM-Pruner is excluded from this roster; Thrash et al. awaits a verified official implementation. Configuration and tiny CPU checks passed, but no Llama timing or pruning ran. FLAP's oversized native calibration buffer remains a memory limitation.
+
 ## Source and environment
 
 The project is on `main`, at `382ba11b59e4a281d4e9191fda77cfd461f2577b` before this documentation update. The sibling Forge checkout is at `32c07b877fea81ea91df29d2867160906076e898`. Transfer working trees as well as Git history; `sources/paper.tex` was untracked at inspection and must not be lost or edited as part of migration.

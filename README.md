@@ -33,7 +33,7 @@ python -m pruning.prepare llama validation=false --check
 
 Run only the preparation commands for benchmarks you need. `berman` fetches the official SimpleNN checkpoint and four MNIST files with SHA-256 checks. `opt` and `llama` fetch model weights/tokenizers and prepare calibration/reporting data using the existing loaders. They accept configuration overrides like `forge run`; use the same overrides during preparation and execution. Defaults use C4 calibration and WikiText-2 test reporting. Native Berman additionally needs `python -m pip install -r pruning/baselines/envs/berman.txt`.
 
-`llama` means the original `huggyllama/llama-7b` checkpoint, not Llama 2/3 or a quantized substitute. Its FP16 weight files total about 13.5 GB; datasets, curvature and saved checkpoints need additional space. Model access follows the host's Hugging Face credentials and applicable model terms. Git contains download/setup instructions, not the model weights or credentials. See the [LLaMA migration instructions](handoff/MIGRATION.md#llama-7b) before selecting hardware or launching pruning: the current method uses one device and has substantially higher memory requirements than inference.
+`llama` selects `meta-llama/Llama-2-7b-hf`. Its download is gated: accept Meta's licence on the Hugging Face account and supply that account's access token on the destination. Its FP16 weights total roughly 13.5 GB; datasets, curvature and saved checkpoints need additional space. Git contains setup instructions, not weights or credentials. See the [Llama-2 migration instructions](handoff/MIGRATION.md#llama-2-7b) before selecting hardware or launching pruning: the current method uses one device and has substantially higher memory requirements than inference. Original LLaMA-1 native presets remain available for reproduction checks.
 
 On the current host, large output directories point to a separate storage disk. A Git clone alone does not transfer existing runs, checkpoints or caches. Follow the [migration guide](handoff/MIGRATION.md) to carry them over.
 
@@ -138,7 +138,17 @@ The quick benchmarks are **Berman / SimpleNN / MNIST** and **OPT-125M**. Larger 
 | OSSCAR | `opt_osscar` | OPT-1.3B |
 | CHITA++ | `mnist_chita` | Authors' MLPNet on MNIST |
 
-Select `branch=native_<method> protocol=paper` with `validation=false`. Baselines use only the authors' native evaluation; the additional common-runner evaluation mode is retired. Native language programs support single-step runs; native Berman also supports its iterative sweep. Baseline target arguments may describe a different sparsity denominator from measured total-model removal. The [baseline guide](pruning/baselines/README.md) records calibration, native metrics, pinned environments and reproduction limits.
+Select `branch=native_<method> protocol=paper` with `validation=false` for native reproduction. Native language programs support single-step runs; native Berman also supports its iterative sweep. Baseline target arguments may describe a different sparsity denominator from measured total-model removal. The [baseline guide](pruning/baselines/README.md) records calibration, native metrics, pinned environments and reproduction limits.
+
+The final large comparison uses `benchmark=llama protocol=shared`: the same C4 128×2048 token windows and complete 2048-token WikiText-2 test windows for all methods, project NLL evaluation, and full-model removal counted from saved native checkpoints. Shared adapters change data preparation, working context and reporting; native pruning routines stay unchanged. Upstream programs may still print diagnostic native metrics, which do not supply the comparison curve. Our method alone receives project compaction.
+
+The method list lives in [conf/comparison/llama2.yaml](conf/comparison/llama2.yaml): SparseGPT, Wanda, SliceGPT, FLAP and LLM Surgeon, plus our four weights/mixed × 1/8-substep curves. LLM-Pruner remains implemented but is absent from this list. Thrash et al. remains excluded pending a verified official implementation. OPT-125M remains the beta comparison. Inspect the new plan without downloads, launches or queue changes:
+
+```bash
+python -m pruning.sweeps inventory --paper --comparison llama2
+```
+
+`protocol=shared` is selectable for both our method and the supported native branches. The Llama-2 comparison has its own queue/figure names and does not replace the OPT/MNIST results. No Llama-2 timing or pruning run has been executed to validate the large setting.
 
 ## Results and plots
 

@@ -3,6 +3,8 @@ defaults:
 - override /sampling@_global_.sampling: llm_pruner
 - _self_
 name: llama_llm_pruner
+model: huggyllama/llama-7b
+paper_model: decapoda-research/llama-7b-hf
 calibration_sequences: 10
 seqlen: 64
 selection_dataset: wikitext2

@@ -158,10 +158,13 @@ def run(mode, *, reuse=False, stop_file=None, benchmarks=('berman', 'opt'), nati
 
 
 
-def paper_jobs():
+def paper_jobs(comparison=None):
     """The two controlled paper settings; references are separate from positive targets."""
     common = ['protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]']
     jobs = []
+    if comparison is not None:
+        from omegaconf import OmegaConf
+        plan = OmegaConf.load(ROOT / 'conf/comparison' / f'{comparison}.yaml')
     def add(curve, benchmark, branch, targets, cpu, extra=(), multi=False):
         for target in targets:
             args = [f'benchmark={benchmark}', f'branch={branch}', *common, *extra,
@@ -170,10 +173,24 @@ def paper_jobs():
             if branch != 'pruning':args += ['protocol=paper']
             if multi:args += ['schedule.step_size=0.1']
             jobs.append(dict(name=f'{benchmark}/{curve}/{100*target:g}%', curve=curve,
-                             setting='mnist' if benchmark == 'berman' else 'opt125m', args=args,
+                             setting=comparison or ('mnist' if benchmark == 'berman' else 'opt125m'), args=args,
                              target=target, targets=[0., *[x/10 for x in range(1,10)]] if multi else [target],
                              cpu=cpu, minimum=0 if cpu else 12288 if branch=='pruning' else 6144,
                              status='pending'))
+            if comparison is not None:
+                jobs[-1]['args'] = [a for a in args if not a.startswith('protocol=')] + [f'protocol={plan.protocol}']
+                jobs[-1]['minimum'] = max(jobs[-1]['minimum'], plan.get('minimum_free_mib', 0))
+    if comparison is not None:
+        for candidates, substeps in product(plan.candidates, plan.substeps):
+            args = [f'branch.candidates={candidates}', f'branch.substeps={substeps}',
+                    f'branch.substep_curvature={str(substeps > 1).lower()}', 'branch.scope=global',
+                    'branch.module_curvature=false', 'branch.embedding_head=true']
+            if candidates != 'weights':
+                args += ['branch.moduel_damage=constraint', 'branch.constraint_patterns=attention']
+            add(f'{candidates}-{substeps}', plan.benchmark, 'pruning', [max(plan.targets)], False, args, multi=True)
+        for method in plan.methods:
+            add(method, plan.benchmark, f'native_{method}', [0., *plan.targets], False)
+        return jobs
     for benchmark in ('berman','opt'):
         for candidates, substeps in product(('weights','both'),(1,8)):
             args = [f'branch.candidates={candidates}', f'branch.substeps={substeps}',
@@ -205,7 +222,7 @@ def paper_complete(run, job):
                points[t].get('inference', {}).get('status') == 'ok' for t in job['targets'])
 
 
-def paper_inventory():
+def paper_inventory(comparison=None):
     from omegaconf import OmegaConf
     from pruning.baselines.specs import native_spec
     records = []
@@ -213,7 +230,7 @@ def paper_inventory():
         c = run.experiment.config
         if run.status == 'done' and c.branch.name in {'pruning', 'native'} and 'schedule' in c:
             records.append((run, c))
-    jobs = paper_jobs()
+    jobs = paper_jobs(comparison)
     for job in jobs:
         wanted = compose_cfg(None, job['args'], config_dir=str(ROOT / 'conf'))
         candidates = []
@@ -230,6 +247,10 @@ def paper_inventory():
                     continue
             elif dict(c.branch.options) != dict(wanted.branch.options) or c.schedule.mode != wanted.schedule.mode:
                 continue
+            elif wanted.protocol.get('mode') == 'shared' and any(
+                    OmegaConf.to_container(c[k], resolve=True) != OmegaConf.to_container(wanted[k], resolve=True)
+                    for k in ('benchmark', 'sampling')):
+                continue
             candidates.append(run)
         for run in sorted(candidates, key=lambda r: r.launched_on, reverse=True):
             result = load_result(run)
@@ -245,9 +266,12 @@ def paper_inventory():
             if paper_complete(run, job):
                 job.update(status='reused', run_path=str(run.path))
                 break
-    return {'jobs': jobs, 'excluded': [{'curve': 'Thrash et al. (2026)', 'status': 'unavailable',
+    manifest = {'jobs': jobs, 'excluded': [{'curve': 'Thrash et al. (2026)', 'status': 'unavailable',
             'targets': [x / 10 for x in range(1, 10)],
-            'reason': 'No official code release found in the paper or official repository searches.'}]}
+            'reason': 'No verified official implementation is integrated; excluded pending source review.'}]}
+    if comparison is not None:
+        manifest['title'] = OmegaConf.load(ROOT / 'conf/comparison' / f'{comparison}.yaml').title
+    return manifest
 
 
 def paper_profiles(manifest, stop_file=None):
@@ -315,9 +339,12 @@ def paper_profiles(manifest, stop_file=None):
             stamp(f'PROFILE failed for {program}; saved per-point failures retained')
 
 
-def paper_queue(mode, *, stop_file, verify=False):
-    manifest = paper_inventory()
-    path = OUTPUTS / 'plots/paper/queue.json'
+def paper_queue(mode, *, stop_file, verify=False, comparison=None):
+    manifest = paper_inventory(comparison)
+    path = OUTPUTS / 'plots/paper' / (f'{comparison}.queue.json' if comparison else 'queue.json')
+    if mode == 'inventory':
+        print(json.dumps(manifest, indent=2))
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     previous = json.loads(path.read_text()) if path.exists() else {}
     manifest['attempts'] = previous.get('attempts', [])
@@ -372,6 +399,8 @@ def paper_queue(mode, *, stop_file, verify=False):
     pending = [j for j in manifest['jobs'] if j['status'] == 'pending' and
                (mode == 'all' or j['cpu'] == (mode == 'cpu'))]
     new_curves = {'SliceGPT', 'Wanda', 'OSSCAR', 'LLM Surgeon', 'Magnitude', 'CHITA', 'CHITA (first-order off)', 'CBS-S'}
+    if comparison is not None:
+        new_curves.update(j['curve'] for j in manifest['jobs'] if not j['curve'].startswith(('weights-', 'both-')))
     # A new integration's 10% point is its gate; no other target is admitted if that check fails.
     checked = {j['curve'] for j in manifest['jobs'] if j['status'] == 'reused' and j['target'] == .1}
     def priority(job):
@@ -439,6 +468,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='1/8-substep comparison grids; fresh runs by default.')
     parser.add_argument('mode', nargs='?', default='inventory', choices=('inventory', 'all', 'cpu', 'gpu'))
     parser.add_argument('--paper', action='store_true', help='Controlled two-setting paper queue; always reuse complete matching data')
+    parser.add_argument('--comparison', choices=[p.stem for p in (ROOT / 'conf/comparison').glob('*.yaml')],
+                        help='Select a configured paper comparison; leave old comparison settings intact')
     parser.add_argument('--verify', action='store_true', help='Verify each new paper integration at 10% only')
     parser.add_argument('--reuse', action='store_true', help='Skip completed matching saved curves instead of rerunning')
     parser.add_argument('--benchmarks', nargs='+', choices=tuple(BENCHMARKS), default=['berman', 'opt'])
@@ -447,8 +478,10 @@ if __name__ == '__main__':
     parser.add_argument('--stop-file', type=Path, default=OUTPUTS / 'sweep.stop',
                         help='If present, stop after the current experiment without launching another')
     args = parser.parse_args()
+    if args.comparison and not args.paper:
+        parser.error('--comparison requires --paper')
     if args.paper:
-        paper_queue(args.mode, stop_file=args.stop_file, verify=args.verify)
+        paper_queue(args.mode, stop_file=args.stop_file, verify=args.verify, comparison=args.comparison)
         raise SystemExit(0)
     run(args.mode, reuse=args.reuse, stop_file=args.stop_file,
         benchmarks=args.benchmarks, native_only=args.native_only, chita_tuning=args.chita_tuning)

@@ -54,6 +54,23 @@ def version_mismatches(program: str, versions):
             if versions.get(name) is None or not versions[name].startswith(expected)]
 
 
+def program_spec(cfg, program):
+    spec = native_spec(program, cfg.benchmark.name)
+    if cfg.protocol.get('mode') == 'shared':
+        if program not in {'sparsegpt', 'wanda', 'slicegpt', 'flap', 'surgeon'}:
+            raise ValueError(f'The shared language protocol has no adapter for {program}; its native preset remains available')
+        spec = {**spec, 'paper_model': spec.get('paper_model', spec['model']),
+                'model': cfg.benchmark.model, 'dataset': cfg.sampling.dataset,
+                'nsamples': cfg.sampling.calibration_sequences, 'seqlen': cfg.sampling.context,
+                'seed': cfg.sampling.seed,
+                'evaluation': {'datasets': ['wikitext2_test'], 'context': cfg.sampling.heldout_context}}
+        if program == 'sparsegpt':
+            spec['script'] = 'llama.py' if cfg.benchmark.family == 'llama' else 'opt.py'
+        elif program == 'wanda':
+            spec['script'] = 'main.py' if cfg.benchmark.family == 'llama' else 'main_opt.py'
+    return spec
+
+
 def build_command(program, python, repo, model, target, seed, output, options=None, spec=None) -> list[str]:
     spec = spec or SPECS[program]
     options = options or {}
@@ -76,7 +93,7 @@ def build_command(program, python, repo, model, target, seed, output, options=No
                 json.dumps(dict(options))]
     if program == 'surgeon':
         return [python, script, '--model_str', model, '--seed', str(seed), '--nsamples', nsamples,
-                '--train_lang', 'c4', '--eval_langs', 'wikitext2', 'c4', '--sparsity', str(target),
+            '--train_lang', spec['dataset'], '--eval_langs', 'wikitext2', 'c4', '--sparsity', str(target),
                 '--curvature', 'kfac', '--structures', 'row', 'column', '--use_iad',
                 '--shots', str(options['shots'] if target else 0), '--curvature_dev', 'cpu',
                 '--log_root', str(output.parent / 'author')]
@@ -105,7 +122,7 @@ def build_command(program, python, repo, model, target, seed, output, options=No
 
 
 def prepare_native(cfg, program):
-    spec = native_spec(program, cfg.benchmark.name)
+    spec = program_spec(cfg, program)
     if program == 'cbs' and cfg.benchmark.name != 'berman':
         raise ValueError('Native CBS-S requires benchmark=berman')
     if program == "chita":
@@ -147,6 +164,9 @@ def prepare_native(cfg, program):
     if program not in {"chita", "cbs"}:
         paths.insert(0, str(COMPAT))
     env = os.environ.copy()
+    if 'HF_TOKEN' in env:
+        # Older pinned Hub clients use the previous token environment name.
+        env.setdefault('HUGGING_FACE_HUB_TOKEN', env['HF_TOKEN'])
     env.update(PYTHONUNBUFFERED="1", OMP_NUM_THREADS=str(cfg.runtime.threads),
                CUDA_VISIBLE_DEVICES=(str(cfg.runtime.device).partition(":")[2] or "0")
                if str(cfg.runtime.device).startswith("cuda") else "",
@@ -306,23 +326,28 @@ def run_paper(cfg, run):
     if program == "berman" and (cfg.benchmark.name != "berman" or cfg.branch.options.scheme not in SPECS[program]["schemes"]):
         raise ValueError("Native Berman requires benchmark=berman and one valid options.scheme")
     repo, python, env, metadata = prepare_native(cfg, program)
-    spec = native_spec(program, cfg.benchmark.name)
+    spec = program_spec(cfg, program)
+    shared = cfg.protocol.get('mode') == 'shared'
     seed = spec["seed"] if cfg.protocol.seed is None else cfg.protocol.seed
     env.update(FDIST_SEED=str(seed), FDIST_WORKERS="1")
-    label = f"native_{program} · {'tuning' if tuning else 'paper'}"
+    label = f"native_{program} · {'shared' if shared else 'tuning' if tuning else 'paper'}"
     if program in {"osscar", "chita"}:
         label += " · " + " · ".join(f"{key.replace('_', ' ')}={value}" for key, value in cfg.branch.options.items()
                                     if key not in {"program", "allow_version_mismatch"})
     recorder = Recorder(run, {**metadata, "benchmark": cfg.benchmark.name, "method": program,
                              "label": label,
-                             "protocol": {"mode": "paper", "seed": seed, "save_model": cfg.protocol.save_model,
+                             "protocol": {"mode": cfg.protocol.mode, "seed": seed, "save_model": cfg.protocol.save_model,
                                           "tuning": tuning,
                                           "reference": spec["reference"],
                                           "evaluation": spec["evaluation"]}, "recovery": spec.get("recovery", "none")})
     recorder.result["native_options"] = OmegaConf.to_container(cfg.branch.options, resolve=True)
     directory = run.path / "native"
     directory.mkdir()
-    env.update(PRUNING_NATIVE_OUTPUT=str(directory), PRUNING_CHECKPOINT_TARGET=str(cfg.schedule.target))
+    env.update(PRUNING_NATIVE_OUTPUT=str(directory), PRUNING_CHECKPOINT_TARGET=str(cfg.schedule.target),
+               PRUNING_REFERENCE_MODEL=spec['model'])
+    if shared:
+        from pruning.baselines.shared import prepare
+        env['PRUNING_SHARED'] = json.dumps(prepare(cfg, directory))
     if program in {"chita", "cbs"}:
         from pruning.models.mnist import test_splits
         splits = test_splits(cfg.benchmark, 10_000)
@@ -342,7 +367,7 @@ def run_paper(cfg, run):
             recorder.result["tuning_selection"] = {"metric": "validation_loss", "direction": "min",
                                                    "count": len(validation),
                                                    "split_seed": cfg.benchmark.validation_split_seed}
-    if program == 'surgeon' or program == 'osscar' and cfg.benchmark.name == 'opt_osscar125m':
+    if not shared and (program == 'surgeon' or program == 'osscar' and cfg.benchmark.name == 'opt_osscar125m'):
         from pruning.data import calibration_tokens
         tokenizer = AutoTokenizer.from_pretrained(spec['model'], cache_dir=MODEL_CACHE, use_fast=False)
         samples = calibration_tokens(tokenizer, 'c4', spec['nsamples'], spec['seqlen'], seed)
@@ -407,15 +432,23 @@ def run_paper(cfg, run):
             if tuning:
                 metrics["validation_loss"] = observed[-1]["validation_loss"]
         else:
-            record["perplexity"] = perplexities(program, (directory / "stdout.log").read_text())
+            observed = json.loads((directory / 'shared.json').read_text()) if shared else None
+            record["perplexity"] = ({'wikitext2': observed['perplexity_wikitext2']} if shared else
+                                    perplexities(program, (directory / "stdout.log").read_text()))
             metrics = {f"ppl_{dataset}": value for dataset, value in record["perplexity"].items()}
             text = (directory / "stdout.log").read_text()
-            if program == "osscar" or program == 'slicegpt' and cfg.benchmark.name == 'opt_paper_slicegpt':
+            if shared:
+                removed = observed['model_removed_percent'] / 100
+                recorder.result['shared_protocol'] = {key: value for key, value in observed.items()
+                                                      if key.endswith('sha256') or key == 'total_model_parameters'}
+            elif program == "osscar" or program == 'slicegpt' and cfg.benchmark.name == 'opt_paper_slicegpt':
                 record["removal"] = json.loads((directory / "removal.json").read_text())
                 removed = record["removal"]["model_removed_fraction"]
             else:
                 removed = total_removed(program, spec["model"], cfg.schedule.target, text)
             row = perplexity_row(cfg.schedule.target, record["perplexity"], removed)
+            if shared:
+                row['heldout_loss'] = observed['heldout_loss']
             if (directory / "inference.json").exists():
                 row["inference"] = json.loads((directory / "inference.json").read_text())
             if (directory / "bare_inference.json").exists():

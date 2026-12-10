@@ -87,7 +87,8 @@ def comparable(config, *, resources=False, ignore=()):
     if not resources:
         exclude += ['compaction.*', 'profiling.*']
     if values['branch']['name'] == 'native':
-        exclude += ['sampling.*']
+        if values['protocol'].get('mode') != 'shared':
+            exclude += ['sampling.*']
         if values['branch']['options']['program'] != 'berman':
             exclude += ['schedule.mode', 'schedule.step_size', 'schedule.max_steps']
     settings = values.setdefault('forge', {})
@@ -152,7 +153,7 @@ def load_runs(store: Path, setting: str, *, include_running=False):
         cfg = run.experiment.config
         if (cfg.branch.name not in {'pruning', 'native'} or 'schedule' not in cfg or
                 cfg.branch.name == 'pruning' and 'candidates' not in cfg.branch or
-                cfg.branch.name == 'native' and cfg.protocol.get('mode') != 'paper' or
+                cfg.branch.name == 'native' and cfg.protocol.get('mode') not in {'paper', 'shared'} or
                 setting_of(cfg)[0] != setting or
                 run.status not in ({'done', 'running'} if include_running else {'done'})):
             continue
@@ -305,12 +306,12 @@ def saved_curve(path, result, config):
     return expected <= {round(row['target_sparsity'], 10) for row in curve}
 
 
-def paper_runs(store, setting):
+def paper_runs(store, setting, manifest_path=None):
     """Curated queue sources, including explicit placeholders for curves still pending."""
     from types import SimpleNamespace
     from forge import compose_cfg
     from pruning.paths import ROOT
-    manifest=json.loads((store/'plots/paper/queue.json').read_text())
+    manifest=json.loads((manifest_path or store/'plots/paper/queue.json').read_text())
     database=ExperimentStore(store)
     curves={}
     for job in manifest['jobs']:

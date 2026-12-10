@@ -67,6 +67,7 @@ def record_mnist(models, test_dataset, criterion, accuracy=None):
 def main():
     program, script, *arguments = sys.argv[1:]
     sys.path.insert(0, str(Path(script).parent))
+    shared = json.loads(os.environ['PRUNING_SHARED']) if 'PRUNING_SHARED' in os.environ else None
     if program == "chita":
         from pruning.paths import BASELINE_CACHE
         import utils.main_utils as native
@@ -129,6 +130,9 @@ def main():
                 return {'train': c4_training_data(), 'test': get_dataset('wikitext2')['test']}
             return get_dataset(name)
         data_utils.get_dataset = paper_dataset
+    if shared:
+        from pruning.baselines.shared import install_loaders
+        install_loaders(program, shared)
     found, first_evaluation, dense_zeros = [], [], []
     functions = {"wanda": ("lib.eval", "eval_ppl", 1), "flap": ("lib.eval", "eval_ppl", 0),
                  "llm_pruner": ("LLMPruner.evaluator.ppl", "PPLMetric", 0),
@@ -140,6 +144,8 @@ def main():
 
         @functools.wraps(original)
         def observe(*args, **kwargs):
+            if shared:
+                (args[position] if len(args) > position else kwargs['model']).seqlen = shared['context']
             result = original(*args, **kwargs)
             found[:] = [args[position] if len(args) > position else kwargs["model"]]
             if program == 'surgeon':
@@ -152,7 +158,17 @@ def main():
 
         setattr(module, name, observe)
     sys.argv = [script, *arguments]
-    scope = runpy.run_path(script, run_name="__main__")
+    if shared and float(os.environ['PRUNING_CHECKPOINT_TARGET']) == 0:
+        from transformers import AutoModelForCausalLM
+        model = AutoModelForCausalLM.from_pretrained(os.environ['PRUNING_REFERENCE_MODEL'],
+                    cache_dir=os.environ['TRANSFORMERS_CACHE'], torch_dtype=getattr(torch, shared['dtype'])).eval()
+        found[:] = [model]
+        scope = {'model': model}
+    elif shared:
+        from pruning.baselines.shared import run_driver
+        scope = run_driver(script, program, shared['context'])
+    else:
+        scope = runpy.run_path(script, run_name="__main__")
     if program == "chita":
         record_mnist((scope["model"], scope["multi_stage_pruner"].pruner.model), scope["test_dataset"],
                      scope["criterion"], (scope["dense_acc"], scope["multi_stage_pruner"].results[-1]["test_acc"]))
@@ -164,7 +180,7 @@ def main():
     if any(hasattr(module, '_hf_hook') for module in model.modules()):
         from accelerate.hooks import remove_hook_from_module
         model = remove_hook_from_module(model, recurse=True)
-    if program == 'surgeon':
+    if program == 'surgeon' and not shared:
         total = sum(p.numel() for p in model.parameters())
         removed = sum(int(p.eq(0).sum()) for p in model.parameters())
         print('PRUNING_REMOVED_FRACTION', (removed - dense_zeros[0]) / total)
@@ -192,6 +208,9 @@ def main():
         from pruning.checkpoints import save_model
         save_model(model, os.environ["PRUNING_CHECKPOINT_DIR"], 1,
                    metadata={"program": program, "target_sparsity": float(os.environ["PRUNING_CHECKPOINT_TARGET"])})
+    if shared:
+        from pruning.baselines.shared import report
+        report(model, shared)
     if "PRUNING_INFERENCE" in os.environ:
         measurement = measure_model(model, (inputs,), {"use_cache": False}, "cuda:0",
                                     None, settings["profiling"])

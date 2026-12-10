@@ -3,5 +3,7 @@ defaults:
 - override /sampling@_global_.sampling: flap
 - _self_
 name: llama_flap
+model: huggyllama/llama-7b
+paper_model: decapoda-research/llama-7b-hf
 calibration_sequences: 1024
 seqlen: 128

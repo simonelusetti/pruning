@@ -35,7 +35,8 @@ def label(branch, *, language=False):
 
 def validate(cfg):
     family, method = cfg.benchmark.family, cfg.branch.name
-    paper = cfg.protocol.get("mode") == "paper"
+    shared = cfg.protocol.get("mode") == "shared"
+    paper = cfg.protocol.get("mode") == "paper" or shared and method == 'native'
     schedule = cfg.schedule
     from pruning.compaction.compact import BACKENDS
     if cfg.compaction.backend not in BACKENDS:
@@ -55,7 +56,10 @@ def validate(cfg):
     if not isinstance(cfg.validation, bool):
         raise ValueError("validation must be true or false")
     if paper != (method == "native") or paper and cfg.validation:
-        raise ValueError("Native baselines require protocol=paper and validation=false; internal pruning uses protocol=default")
+        raise ValueError("Native baselines require protocol=paper|shared and validation=false")
+    if shared and (family not in {'opt', 'llama'} or not cfg.protocol.save_model or
+                   cfg.benchmark.reporting_dataset != 'wikitext2_test'):
+        raise ValueError('The shared language protocol requires saved models and WikiText-2 test reporting')
     if method == "native":
         from pruning.baselines.specs import SPECS
         if schedule.mode == "multi_step" and not SPECS[cfg.branch.options.program].get("multi_step", False):
@@ -260,7 +264,7 @@ class Pruner:
 
 def run_experiment(cfg, run):
     validate(cfg)
-    if cfg.protocol.get("mode") == "paper":
+    if cfg.branch.name == 'native' and cfg.protocol.get("mode") in {"paper", "shared"}:
         from pruning.baselines.native import run_paper
         return run_paper(cfg, run)
     torch.set_num_threads(cfg.runtime.threads)
