@@ -1,0 +1,2 @@
+torchvision==0.23.0
+nngeometry==0.4

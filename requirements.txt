@@ -8,3 +8,4 @@ matplotlib==3.10.9
 hydra-core==1.3.4
 omegaconf==2.3.1
 sentencepiece==0.2.3
+forge @ git+https://github.com/simonelusetti/forge.git@32c07b877fea81ea91df29d2867160906076e898

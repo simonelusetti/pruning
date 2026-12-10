@@ -1,0 +1,15 @@
+name: slicegpt-native
+channels: [conda-forge]
+dependencies:
+- python=3.11
+- pip
+- pip:
+  - torch==2.15.0
+  - transformers==4.41.0
+  - datasets==2.18.0
+  - numpy==2.4.6
+  - pyarrow==26.0.1
+  - accelerate==1.15.0
+  - wandb==0.31.0
+  - sentencepiece
+  - ml-collections

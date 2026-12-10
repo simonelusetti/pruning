@@ -8,21 +8,32 @@ There is one maintained internal method. Its candidate pool selects the former *
 
 ## Setup
 
-Use Python 3.10 or later and keep Forge as a sibling checkout:
+Use Python 3.10 or 3.11, Git and a virtual environment. Forge is fetched at a pinned Git revision by `requirements.txt`; a sibling checkout is not required:
 
 ```bash
 git clone https://github.com/simonelusetti/pruning.git
-git clone https://github.com/simonelusetti/forge.git
 cd pruning
 python3 -m venv .venv
 . .venv/bin/activate
+python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
-python -m pip install -e ../forge
 ```
 
-CUDA needs a compatible NVIDIA driver and CUDA-enabled PyTorch. Internal algorithms also run on CPU; select `runtime.device=cpu` or `runtime.device=cuda:0`. Native language-model baselines need CUDA and separate environments. Their source bootstrap does **not** install those environments; see the [baseline guide](pruning/baselines/README.md) and [migration guide](handoff/MIGRATION.md).
+For NVIDIA execution, install the CUDA build before the requirements: `python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cu128`. The driver and GPU must support that wheel. Internal algorithms also run on CPU; select `runtime.device=cpu` or `runtime.device=cuda:0`. Native baselines need their separate pinned environments; see the [baseline guide](pruning/baselines/README.md) and [migration guide](handoff/MIGRATION.md).
 
-Berman uses the official SimpleNN checkpoint at `outputs/checkpoints/berman/simplenn_mnist_official.pt` and the four MNIST gzip files under `outputs/cache/native_baselines/berman/mnist/`. These are external inputs, not included in Git. Native Berman additionally needs `torchvision==0.23.0` and `nngeometry==0.4`. Language-model weights and datasets use Hugging Face caches under `outputs/cache/` and are downloaded when absent.
+Prepare the benchmark inputs explicitly, without loading model weights into RAM/GPU or running pruning:
+
+```bash
+python -m pruning.prepare berman
+python -m pruning.prepare opt
+python -m pruning.prepare llama validation=false
+# Check the downloaded LLaMA shards, tokenizer and configured datasets offline.
+python -m pruning.prepare llama validation=false --check
+```
+
+Run only the preparation commands for benchmarks you need. `berman` fetches the official SimpleNN checkpoint and four MNIST files with SHA-256 checks. `opt` and `llama` fetch model weights/tokenizers and prepare calibration/reporting data using the existing loaders. They accept configuration overrides like `forge run`; use the same overrides during preparation and execution. Defaults use C4 calibration and WikiText-2 test reporting. Native Berman additionally needs `python -m pip install -r pruning/baselines/envs/berman.txt`.
+
+`llama` means the original `huggyllama/llama-7b` checkpoint, not Llama 2/3 or a quantized substitute. Its FP16 weight files total about 13.5 GB; datasets, curvature and saved checkpoints need additional space. Model access follows the host's Hugging Face credentials and applicable model terms. Git contains download/setup instructions, not the model weights or credentials. See the [LLaMA migration instructions](handoff/MIGRATION.md#llama-7b) before selecting hardware or launching pruning: the current method uses one device and has substantially higher memory requirements than inference.
 
 On the current host, large output directories point to a separate storage disk. A Git clone alone does not transfer existing runs, checkpoints or caches. Follow the [migration guide](handoff/MIGRATION.md) to carry them over.
 

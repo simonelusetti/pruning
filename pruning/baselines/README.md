@@ -63,6 +63,18 @@ forge run benchmark=opt_slicegpt branch=native_slicegpt protocol=paper runtime.d
 
 Native language programs load [`../compat/native/sitecustomize.py`](../compat/native/sitecustomize.py). It selects the exact WikiText-2 raw parquet files, since legacy dataset libraries can silently combine Hub configurations and select WikiText-103 instead. PTB and BookCorpus loading scripts are pinned to recorded Hub revisions. For C4's explicit single-shard requests, the shim skips the metadata split-count check. Corpus contents, tokenization and sampling remain the authors' choices. Paper results record the dataset revisions and shim hash. Models use the shared `outputs/cache/huggingface/hub` cache.
 
+For a fresh machine, create only the environments you need from the project root after bootstrapping sources:
+
+```bash
+conda env create --prefix "$PWD/outputs/envs/published_llm" --file pruning/baselines/envs/wanda.yml
+conda env create --prefix "$PWD/outputs/envs/llm_pruner" --file pruning/baselines/envs/llm_pruner.yml
+conda env create --prefix "$PWD/outputs/envs/slicegpt" --file pruning/baselines/envs/slicegpt.yml
+conda env create --prefix "$PWD/outputs/envs/surgeon" --file pruning/baselines/envs/surgeon.yml
+python -m pip install -r pruning/baselines/envs/berman.txt
+```
+
+`wanda.yml` covers SparseGPT, Wanda and FLAP's shared interpreter. The SliceGPT recipe supplies the libraries for the pinned source, which the launcher adds to `PYTHONPATH`. CHITA and OSSCAR recipes are below; to add CBS-S to an existing CHITA environment, use `conda env update --prefix "$PWD/outputs/envs/chita" --file pruning/baselines/envs/cbs.yml` without `--prune`. These recipes record the maintained versions; they have not been verified on every GPU. In particular, old PyTorch 1.x CUDA builds may not support a new GPU architecture. Record an incompatibility rather than silently upgrading a native baseline.
+
 ## OSSCAR and CHITA++
 
 These launch the pinned authors' entry points, not local solver implementations. They use independent single-step runs; CHITA++'s 15 internal stages belong to its own algorithm. Neither method is added to the experiment grid automatically.

@@ -2,6 +2,8 @@
 
 The project asks whether choosing structures can prune a model more effectively than choosing individual weights. It needs one internal pruning method, comparable published baselines, loss evaluation and honest resource measurements. A general model compiler or experiment framework is outside that goal.
 
+`requirements.txt` fetches the pinned Forge dependency without a sibling checkout. `pruning.prepare` downloads or checks the maintained benchmark inputs without running a model or experiment; the root README and migration guide describe clean-machine setup.
+
 This map covers maintained code. Read the [execution flow](#execution-flow-and-layout) and [audit](#does-all-of-this-need-to-exist) first; the tables are a lookup guide to each file and its internal responsibilities.
 
 ## Execution flow and layout
@@ -117,7 +119,7 @@ These files run pinned author programs; they do not contain alternative internal
 | [native_reference.py](pruning/baselines/native_reference.py) | `measure_reference` profiles the untouched pretrained model inside the same pinned environment; `main` exposes that operation to subprocess callers. |
 | [berman_loss.py](pruning/baselines/berman_loss.py) | Script-only wrapper around the author's evaluation callback. Adds per-example held-out losses, bare checkpoints and optional inference measurements at native evaluations. It executes the author's pruning entry point. |
 | [cbs.py](pruning/baselines/cbs.py) | Adapts the shared SimpleNN checkpoint and gradient inputs to the pinned official CBS-S classes, then uses the common MNIST observer. No local CBS solver. |
-| [envs/](pruning/baselines/envs/) | Wanda, FLAP, OSSCAR and CHITA environment specifications. Remaining environment inventories and migration instructions live in `handoff/`. |
+| [envs/](pruning/baselines/envs/) | Native environment recipes for shared SparseGPT/Wanda/FLAP, SliceGPT, LLM-Pruner, OSSCAR, CHITA/CBS-S and Surgeon, plus Berman's optional dependencies. Observed environment inventories and migration instructions live in `handoff/`. |
 
 ## Dependency support and configuration
 
