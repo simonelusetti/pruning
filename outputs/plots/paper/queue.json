@@ -1458,7 +1458,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "running"
+      "status": "done",
+      "seconds": 5780.172282552347,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/254fa92c/ad31f8a7"
     },
     {
       "name": "opt/LLM Surgeon/30%",
@@ -1482,7 +1484,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 7353.176178251393,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/8996b105/f7705613"
     },
     {
       "name": "opt/LLM Surgeon/40%",
@@ -1506,7 +1510,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 5861.049535438418,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/f3250523/88ce523c"
     },
     {
       "name": "opt/LLM Surgeon/50%",
@@ -1530,7 +1536,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 5941.565730476752,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/73a07ca7/8e239ef3"
     },
     {
       "name": "opt/LLM Surgeon/60%",
@@ -1554,7 +1562,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 5927.067525201477,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/cb58340c/6ea31336"
     },
     {
       "name": "opt/LLM Surgeon/70%",
@@ -1578,7 +1588,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 5397.257284921594,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/df76fcb1/d090c0ec"
     },
     {
       "name": "opt/LLM Surgeon/80%",
@@ -1602,7 +1614,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 4764.806784935296,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/b94e0916/93fee254"
     },
     {
       "name": "opt/LLM Surgeon/90%",
@@ -1626,7 +1640,9 @@
       ],
       "cpu": false,
       "minimum": 6144,
-      "status": "pending"
+      "status": "done",
+      "seconds": 4497.718337176368,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/408b33c3/b8ecb8a5"
     },
     {
       "name": "berman/Magnitude/10%",
@@ -3468,14 +3484,86 @@
       "seconds": 113.18869022466242,
       "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/a40a32f1/66f2aa37",
       "error": "[(['benchmark=opt', 'branch=native_surgeon', 'protocol.save_model=true', 'profiling.enabled=true', 'validation=false', 'forge.on_finish=[]', 'schedule=single_step', 'schedule.target=0', 'runtime.device=cuda:0', 'protocol=paper'], CalledProcessError(1, ['/home/simonelusetti/pruning/outputs/run_source/paper-weighted-targets-20261207/.venv/bin/python', '-m', 'forge._worker', '/tmp/forge-grid-vbb0ss4j/config.yaml', '/tmp/forge-grid-vbb0ss4j/runs', '', 'train']))]"
+    },
+    {
+      "name": "opt/LLM Surgeon/20%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "target": 0.2,
+      "status": "done",
+      "seconds": 5780.172282552347,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/254fa92c/ad31f8a7"
+    },
+    {
+      "name": "opt/LLM Surgeon/30%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "target": 0.3,
+      "status": "done",
+      "seconds": 7353.176178251393,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/8996b105/f7705613"
+    },
+    {
+      "name": "opt/LLM Surgeon/40%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "target": 0.4,
+      "status": "done",
+      "seconds": 5861.049535438418,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/f3250523/88ce523c"
+    },
+    {
+      "name": "opt/LLM Surgeon/50%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "target": 0.5,
+      "status": "done",
+      "seconds": 5941.565730476752,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/73a07ca7/8e239ef3"
+    },
+    {
+      "name": "opt/LLM Surgeon/60%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "target": 0.6,
+      "status": "done",
+      "seconds": 5927.067525201477,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/cb58340c/6ea31336"
+    },
+    {
+      "name": "opt/LLM Surgeon/70%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "target": 0.7,
+      "status": "done",
+      "seconds": 5397.257284921594,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/df76fcb1/d090c0ec"
+    },
+    {
+      "name": "opt/LLM Surgeon/80%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "target": 0.8,
+      "status": "done",
+      "seconds": 4764.806784935296,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/b94e0916/93fee254"
+    },
+    {
+      "name": "opt/LLM Surgeon/90%",
+      "curve": "LLM Surgeon",
+      "setting": "opt125m",
+      "target": 0.9,
+      "status": "done",
+      "seconds": 4497.718337176368,
+      "run_path": "/mnt/storage/simonelusetti/pruning/outputs/xps/408b33c3/b8ecb8a5"
     }
   ],
   "eta": {
-    "estimated_remaining_seconds": 42579.04835945368,
+    "estimated_remaining_seconds": 0,
     "unmeasured_curves": [],
     "basis": "Native integration timings; historical internal multi-step timings; serial execution. GPU waits excluded."
   },
-  "updated_at": "2026-12-07T16:59:55+00:00",
+  "updated_at": "2026-12-08T05:40:20+00:00",
   "profile_failures": [
     "sparsegpt",
     "wanda"
