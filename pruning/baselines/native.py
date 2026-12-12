@@ -167,9 +167,10 @@ def prepare_native(cfg, program):
     if 'HF_TOKEN' in env:
         # Older pinned Hub clients use the previous token environment name.
         env.setdefault('HUGGING_FACE_HUB_TOKEN', env['HF_TOKEN'])
+    visible = [x.strip() for x in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if x.strip()]
+    ordinal = int(str(cfg.runtime.device).partition(":")[2] or "0") if str(cfg.runtime.device).startswith("cuda") else -1
     env.update(PYTHONUNBUFFERED="1", OMP_NUM_THREADS=str(cfg.runtime.threads),
-               CUDA_VISIBLE_DEVICES=(str(cfg.runtime.device).partition(":")[2] or "0")
-               if str(cfg.runtime.device).startswith("cuda") else "",
+               CUDA_VISIBLE_DEVICES=(visible[ordinal] if visible else str(ordinal)) if ordinal >= 0 else "",
                HF_HOME=str(BASELINE_CACHE), HF_DATASETS_CACHE=str(BASELINE_CACHE / "datasets"),
                TRANSFORMERS_CACHE=str(MODEL_CACHE), HUGGINGFACE_HUB_CACHE=str(MODEL_CACHE),
                PRUNING_NATIVE_DATA_SOURCES=json.dumps(DATA_SOURCES), PRUNING_NATIVE_PROGRAM=program, PRUNING_NATIVE_BENCHMARK=cfg.benchmark.name,

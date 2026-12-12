@@ -108,9 +108,9 @@ class Ranking:
         if 'rewrite' in entry:
             try:
                 rewrite = entry['rewrite']
-                entry['proposal'] = self.resolution.propose(rewrite.condition.assignments, rewrite.condition.edges, rewrite.effect)
-                gain = entry['proposal']['gain']
-                price = 0. if entry['proposal']['implied'] else entry['price']
+                proposal = self.resolution.propose(rewrite.condition.assignments, rewrite.condition.edges, rewrite.effect)
+                gain = proposal['gain']
+                price = 0. if proposal['implied'] else entry['price']
                 entry['score'] = price / gain if gain > 0 else math.inf
             except constraints.InfeasibleEquality:
                 entry['disabled'], entry['score'] = True, math.inf
@@ -198,13 +198,14 @@ class Ranking:
             if key is not None and ratio < math.inf and ratio <= weight:
                 entry = self.entries[key]
                 if 'rewrite' in entry:
-                    proposal = entry['proposal']
+                    rewrite = entry['rewrite']
+                    proposal = self.resolution.propose(rewrite.condition.assignments, rewrite.condition.edges, rewrite.effect)
                     entry['disabled'], entry['score'] = True, math.inf
                     self.push(key)
                     self.resolution.cuts += 1
                     self.accept(proposal)
                 elif entry.get('trial', (None,))[0] == member:
-                    proposal = entry['trial'][1]
+                    proposal = entry.pop('trial')[1]
                     self.resolution.cuts += 1
                     self.accept(proposal)
                 else:

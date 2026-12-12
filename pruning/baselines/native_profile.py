@@ -180,6 +180,10 @@ def main():
     if any(hasattr(module, '_hf_hook') for module in model.modules()):
         from accelerate.hooks import remove_hook_from_module
         model = remove_hook_from_module(model, recurse=True)
+        # remove_hook_from_module restores an instance-bound `forward` that PyTorch 1.10 cannot unpickle on ModuleList.
+        for module in model.modules():
+            if 'forward' in module.__dict__ and getattr(module.__dict__['forward'], '__func__', None) is getattr(type(module), 'forward', None):
+                del module.__dict__['forward']
     if program == 'surgeon' and not shared:
         total = sum(p.numel() for p in model.parameters())
         removed = sum(int(p.eq(0).sum()) for p in model.parameters())

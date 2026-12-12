@@ -326,7 +326,7 @@ def targets(schedule):
 def run_path(problem, method, cfg, recorder):
     """Prune fixed-shape state; evaluate compacted inference copies only at step boundaries."""
     protocol, schedule = cfg.protocol, cfg.schedule
-    accepted_state = problem.snapshot()
+    accepted_state = problem.snapshot() if cfg.validation else None
     denominator, model_total = problem.total, problem.model_parameters()
     validation_reference = problem.losses("validation") if cfg.validation else None
     reporting_reference = problem.losses("reporting")
@@ -381,7 +381,8 @@ def run_path(problem, method, cfg, recorder):
                 solver_calls += 1
                 stop = "candidate_exhaustion" if details is None else "no_progress" if problem.remaining() >= remaining else None
                 if details is None:
-                    problem.restore(before)
+                    if before is not None:
+                        problem.restore(before)
                     active["status"], reason = "no_candidates", stop
                     break
                 pruning_seconds = time.perf_counter() - started
@@ -413,15 +414,17 @@ def run_path(problem, method, cfg, recorder):
                 recorder.record(row)
                 print(f"{recorder.result['method']} step {index + 1}: {row['removed_percent']:.3f}% removed", flush=True)
                 if not passed:
-                    problem.restore(before)
+                    if before is not None:
+                        problem.restore(before)
                     active["rolled_back"], reason = True, "loss_limit"
                     break
-                accepted, accepted_state = row, problem.snapshot()
+                accepted, accepted_state = row, (problem.snapshot() if cfg.validation else None)
                 if stop:
                     reason = stop
                     break
         except Exception:
-            problem.restore(before)
+            if before is not None:
+                problem.restore(before)
             raise
     if reason == "target_reached" and denominator - problem.remaining() < math.ceil(schedule.target * denominator):
         reason = "max_steps" if solver_calls >= schedule.max_steps else "target_not_reached"

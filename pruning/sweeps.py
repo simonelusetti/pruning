@@ -103,6 +103,22 @@ def stamp(message):
     print(datetime.now(timezone.utc).isoformat(timespec='seconds'), message, flush=True)
 
 
+def _free_gpu():
+    visible = [x.strip() for x in os.environ.get('CUDA_VISIBLE_DEVICES', '').split(',') if x.strip()]
+    cmd = ['nvidia-smi', '--query-gpu=index,memory.free', '--format=csv,noheader,nounits']
+    if visible:
+        cmd += ['--id=' + ','.join(visible)]
+    available = subprocess.run(cmd, capture_output=True, text=True)
+    if available.returncode != 0:
+        return None, 0
+    devices = []
+    for ordinal, line in enumerate(available.stdout.splitlines()):
+        parts = [p.strip() for p in line.split(',')]
+        if len(parts) == 2 and parts[1].isdigit():
+            devices.append((ordinal if visible else int(parts[0]), int(parts[1])))
+    return max(devices, key=lambda p: p[1]) if devices else (None, 0)
+
+
 def run(mode, *, reuse=False, stop_file=None, benchmarks=('berman', 'opt'), native_only=False, chita_tuning=False):
     pending, skipped = jobs(reuse=reuse, benchmarks=benchmarks, native_only=native_only, chita_tuning=chita_tuning)
     if mode == 'inventory':
@@ -182,9 +198,17 @@ def paper_jobs(comparison=None):
                 jobs[-1]['minimum'] = max(jobs[-1]['minimum'], plan.get('minimum_free_mib', 0))
     if comparison is not None:
         for candidates, substeps in product(plan.candidates, plan.substeps):
+            scope = plan.get('scope', 'global')
+            module_curvature = bool(plan.get('module_curvature', False))
             args = [f'branch.candidates={candidates}', f'branch.substeps={substeps}',
-                    f'branch.substep_curvature={str(substeps > 1).lower()}', 'branch.scope=global',
-                    'branch.module_curvature=false', 'branch.embedding_head=true']
+                    f'branch.substep_curvature={str(substeps > 1).lower()}', f'branch.scope={scope}',
+                    f'branch.module_curvature={str(module_curvature).lower()}', 'branch.embedding_head=true']
+            if plan.get('estimation_dtype'):
+                args += [f'branch.estimation.dtype={plan.estimation_dtype}']
+            if plan.get('cg_rtol') is not None:
+                args += [f'branch.options.cg_rtol={plan.cg_rtol}']
+            if plan.get('cg_max_iterations') is not None:
+                args += [f'branch.options.cg_max_iterations={plan.cg_max_iterations}']
             if candidates != 'weights':
                 args += ['branch.moduel_damage=constraint', 'branch.constraint_patterns=attention']
             add(f'{candidates}-{substeps}', plan.benchmark, 'pruning', [max(plan.targets)], False, args, multi=True)
@@ -311,10 +335,8 @@ def paper_profiles(manifest, stop_file=None):
         if language:
             inputs = Path(entries[0][1]['run']) / 'native/inference_inputs.pt'
             while True:
-                available = subprocess.run(['nvidia-smi', '--query-gpu=index,memory.free',
-                                            '--format=csv,noheader,nounits'], check=True, capture_output=True, text=True)
-                gpu, free = max((tuple(map(int, line.split(','))) for line in available.stdout.splitlines()), key=lambda x: x[1])
-                if free >= 4096:
+                gpu, free = _free_gpu()
+                if gpu is not None and free >= 4096:
                     break
                 if stop_file is not None and stop_file.exists():
                     return
@@ -415,11 +437,8 @@ def paper_queue(mode, *, stop_file, verify=False, comparison=None):
         if stop_file.exists():
             stamp(f'STOP: {stop_file} exists')
             break
-        available = subprocess.run(['nvidia-smi', '--query-gpu=index,memory.free',
-                                    '--format=csv,noheader,nounits'], capture_output=True, text=True)
-        devices = [tuple(map(int, line.split(','))) for line in available.stdout.splitlines()] if available.returncode == 0 else []
-        gpu, free = max(devices, key=lambda p: p[1]) if devices else (None, 0)
-        job = next((j for j in pending if j['cpu'] or free >= j['minimum'] + 2048), None)
+        gpu, free = _free_gpu()
+        job = next((j for j in pending if j['cpu'] or (gpu is not None and free >= j['minimum'] + 2048)), None)
         if job is None:
             time.sleep(30)
             continue

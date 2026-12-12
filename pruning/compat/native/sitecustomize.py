@@ -43,3 +43,18 @@ if os.environ.get("PRUNING_NATIVE_PROGRAM") == "osscar":
         return _load_tokenizer(*args, **kwargs)
 
     AutoTokenizer.from_pretrained = load_tokenizer
+
+if os.environ.get("PRUNING_NATIVE_PROGRAM") == "sparsegpt":
+    import torch
+    from transformers.models.llama.modeling_llama import LlamaDecoderLayer
+    _llama_layer_forward = LlamaDecoderLayer.forward
+
+    @functools.wraps(_llama_layer_forward)
+    def llama_layer_forward(self, hidden_states, attention_mask=None, position_ids=None, past_key_value=None, *args, **kwargs):
+        if position_ids is None:
+            offset = past_key_value[0].shape[-2] if past_key_value is not None else 0
+            position_ids = torch.arange(offset, offset + hidden_states.shape[1], device=hidden_states.device).unsqueeze(0)
+        return _llama_layer_forward(self, hidden_states, attention_mask=attention_mask,
+                                    position_ids=position_ids, past_key_value=past_key_value, *args, **kwargs)
+
+    LlamaDecoderLayer.forward = llama_layer_forward
